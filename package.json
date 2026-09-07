@@ -1,0 +1,33 @@
+{
+  "name": "blackjack-peerkit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Two-party Blackjack against a dealer peer over Peerkit, with a committed shoe.",
+  "scripts": {
+    "relay": "tsx src/relay.ts",
+    "deal": "tsx src/main.ts --role dealer",
+    "play": "tsx src/main.ts --role player",
+    "typecheck": "tsc --noEmit",
+    "smoke": "tsx src/smoke-test.ts",
+    "test:rules": "tsx src/rules-test.ts",
+    "test:play": "tsx src/playthrough-test.ts",
+    "test:cheat": "tsx src/cheat-test.ts",
+    "test": "npm run test:rules && npm run smoke && npm run test:play && npm run test:cheat"
+  },
+  "dependencies": {
+    "@logtape/logtape": "^2.3.2",
+    "@peerkit/agent-store": "0.1.0-alpha.15",
+    "@peerkit/api": "0.1.0-alpha.15",
+    "@peerkit/authored-data-pull": "0.1.0-alpha.15",
+    "@peerkit/authored-data-push": "0.1.0-alpha.15",
+    "@peerkit/data-store": "0.1.0-alpha.15",
+    "@peerkit/peerkit": "0.1.0-alpha.15",
+    "@peerkit/transport-libp2p": "0.1.0-alpha.15"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
