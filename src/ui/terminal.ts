@@ -6,7 +6,7 @@
 
 import { createInterface, type Interface } from "node:readline";
 import { cardLabel, handValue } from "../deck.js";
-import type { TableState } from "../game-state.js";
+import type { RoundView, TableState } from "../game-state.js";
 import { short } from "../game-state.js";
 import type { TableEngine } from "../table-engine.js";
 
@@ -17,18 +17,35 @@ function hand(cards: { rank: string; suit: string }[]): string {
   return `${label}  (${v.soft && !v.bust ? `${v.total - 10}/${v.total}` : v.total}${v.bust ? " BUST" : ""})`;
 }
 
+/**
+ * The end-of-round recap, printed exactly once per round. The dealer's whole
+ * hand — hole card included — is shown here, so it is always seen even when the
+ * next round starts before the live view can settle on the final frame.
+ */
+function roundRecap(r: RoundView, chipsAfter: number, forDealer: boolean): string {
+  const lines = [
+    "",
+    `  ── round ${r.round} ──`,
+    `  dealer  ${hand(r.dealerCards)}`,
+    `  player  ${hand(r.playerCards)}`,
+    `  → ${r.outcome}   ${r.delta! >= 0 ? "+" : ""}${r.delta}   chips ${chipsAfter}`,
+  ];
+  if (forDealer) {
+    lines.push(`  shoe audit ${r.shoeRevealed ? (r.auditClean ? "clean" : "FAILED") : "pending"}`);
+  }
+  return lines.join("\n");
+}
+
 function renderPlayer(s: TableState): string {
   const a = s.active;
   const lines: string[] = [];
   lines.push("");
   lines.push(`  chips ${s.balance}    round ${s.round}    (bets ${s.minBet}–${s.maxBet})`);
-  if (a && a.bet !== null) {
+  if (a && a.bet !== null && a.phase !== "settled") {
     lines.push(`  bet ${a.bet}${a.doubled ? " → doubled to " + a.amountAtRisk : ""}`);
-    lines.push(`  dealer  ${a.holeRevealed ? hand(a.dealerCards) : `${a.dealerCards[0] ? cardLabel(a.dealerCards[0]) : "?"}  ??`}`);
+    const up = a.dealerCards[0];
+    lines.push(`  dealer  ${a.holeRevealed ? hand(a.dealerCards) : `${up ? cardLabel(up) : "?"}  [hole down]`}`);
     lines.push(`  you     ${hand(a.playerCards)}`);
-    if (a.phase === "settled") {
-      lines.push(`  → ${a.outcome}  ${a.delta! >= 0 ? "+" : ""}${a.delta}`);
-    }
   }
   for (const i of s.issues) lines.push(`  ! ${i}`);
   lines.push("");
@@ -39,11 +56,8 @@ function renderDealer(s: TableState): string {
   const a = s.active;
   const lines: string[] = [""];
   lines.push(`  DEALER   player ${short(s.playerId)}   chips ${s.balance}   round ${s.round}   phase ${s.phase}`);
-  if (a && a.bet !== null) {
+  if (a && a.bet !== null && a.phase !== "settled") {
     lines.push(`  bet ${a.amountAtRisk}   player ${hand(a.playerCards)}   dealer ${a.holeRevealed ? hand(a.dealerCards) : "(hole down)"}`);
-    if (a.phase === "settled") {
-      lines.push(`  → ${a.outcome}  player ${a.delta! >= 0 ? "+" : ""}${a.delta}   audit ${a.shoeRevealed ? (a.auditClean ? "clean" : "FAILED") : "pending"}`);
-    }
   }
   for (const i of s.issues) lines.push(`  ! ${i}`);
   return lines.join("\n");
@@ -62,10 +76,23 @@ export async function runTerminal(
   }
 
   let lastKey = "";
+  let lastRecapped = -1;
   let prompting = false;
 
   const tick = async (): Promise<void> => {
     const s = engine.state();
+
+    // End-of-round recap: once per round, whatever the live view is doing.
+    let running = s.startingChips;
+    for (const r of s.rounds) {
+      if (r.phase !== "settled") continue;
+      running += r.delta ?? 0;
+      if (r.round > lastRecapped) {
+        lastRecapped = r.round;
+        console.log(roundRecap(r, running, isDealer));
+      }
+    }
+
     const key = JSON.stringify([s.phase, s.balance, s.round, s.active?.playerCards.length, s.active?.dealerCards.length, s.active?.phase, s.issues.length, s.closed]);
     if (key !== lastKey) {
       lastKey = key;
