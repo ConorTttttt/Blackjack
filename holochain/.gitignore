@@ -1,0 +1,10 @@
+/target
+/.cargo
+*.dna
+*.happ
+*.webhapp
+.hc*
+workdir/*.webhapp
+
+# Cargo.lock IS committed here — see README (pinned from holochain-0.6.3).
+!Cargo.lock

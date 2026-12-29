@@ -1,0 +1,92 @@
+<script lang="ts">
+  import AgentBadge from "./AgentBadge.svelte";
+  import { theme } from "../lib/theme.svelte";
+  import type { Table } from "../lib/client.svelte";
+
+  let {
+    table,
+    context,
+    view = "table",
+    onNav,
+    onNew,
+  }: {
+    table: Table | null;
+    context?: string;
+    view?: "table" | "history";
+    onNav?: (v: "table" | "history") => void;
+    onNew?: () => void;
+  } = $props();
+
+  let peerLabel = $derived(
+    table?.peers == null ? "syncing…" : `${table.peers} ${table.peers === 1 ? "peer" : "peers"}`,
+  );
+  let syncing = $derived(table?.peers == null || table.peers === 0);
+  let balance = $derived(table?.history?.balance ?? null);
+</script>
+
+<header class="app-header">
+  <div class="zone left">
+    <span class="dot" class:offline={!table}></span>
+    <strong>Blackjack</strong>
+    {#if context}<span class="pill accent">{context}</span>{/if}
+  </div>
+
+  <div class="zone center">
+    <nav class="nav">
+      <button class:active={view === "table"} type="button" onclick={() => onNav?.("table")}>
+        Table
+      </button>
+      <button type="button" disabled title="Needs the casino DNA">Lobby</button>
+      <button class:active={view === "history"} type="button" onclick={() => onNav?.("history")}>
+        History
+      </button>
+    </nav>
+  </div>
+
+  <div class="zone right">
+    {#if balance != null}
+      <span class="chip credits" title="Derived credits — see History">
+        ◆ {balance.toLocaleString()}
+      </span>
+    {/if}
+    <span class="peer" class:syncing>
+      <span class="dot"></span>
+      <span class="mono peer-lbl">{peerLabel}</span>
+    </span>
+    <button class="ghost" type="button" onclick={() => theme.toggle()} title="Toggle theme">
+      {theme.current === "dark" ? "☀" : "☾"}
+    </button>
+    {#if table?.myPubKeyB64}
+      <AgentBadge pubkey={table.myPubKeyB64} self />
+    {/if}
+    <!-- structural, not the screen's primary action -->
+    <button type="button" onclick={onNew} disabled={!table}>+ New table</button>
+  </div>
+</header>
+
+<style>
+  .left .dot.offline {
+    background: var(--text-faint);
+    box-shadow: none;
+  }
+  .peer {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    color: var(--text-dim);
+  }
+  .peer-lbl {
+    font-size: 0.78rem;
+  }
+  .credits {
+    cursor: default;
+    color: var(--accent-2);
+    font-family: var(--sans);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  strong {
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+</style>

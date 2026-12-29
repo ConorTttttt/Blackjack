@@ -3,15 +3,21 @@
  *
  * Signing keys live inside Peerkit (`IKeyPair.sign`), so this module only needs
  * to produce the exact bytes that get signed and to verify signatures made by
- * other agents. An AgentId is the hex-encoded raw 32-byte Ed25519 public key,
- * which `node:crypto` accepts once wrapped in an SPKI DER header.
+ * other agents. An AgentId is the hex-encoded raw 32-byte Ed25519 public key —
+ * exactly what `@noble/ed25519` verifies against, no SPKI wrapping needed.
  *
- * Lifted from the Battleship-on-Peerkit project unchanged bar this comment —
- * it carries no game logic.
+ * Lifted from the Battleship-on-Peerkit project and retargeted onto `@noble`
+ * (the same primitives Peerkit itself signs with) so it runs unchanged in Node
+ * and in the browser — it carries no game logic.
  */
 
-import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
+import * as ed25519 from "@noble/ed25519";
+import { sha256 as nobleSha256, sha512 } from "@noble/hashes/sha2.js";
+import { bytesToHex, hexToBytes, randomBytes } from "@noble/hashes/utils.js";
 import type { GameBlob, Unsigned } from "./blob-types.js";
+
+// Enable @noble/ed25519's synchronous API (mirrors Peerkit's own setup).
+ed25519.hashes.sha512 = sha512;
 
 /**
  * Deterministic JSON: object keys sorted, `undefined` members dropped.
@@ -38,12 +44,12 @@ export function canonicalJson(value: unknown): string {
 
 /** SHA-256 of a UTF-8 string, hex-encoded. */
 export function sha256(input: string): string {
-  return createHash("sha256").update(input, "utf8").digest("hex");
+  return bytesToHex(nobleSha256(new TextEncoder().encode(input)));
 }
 
 /** SHA-256 of raw bytes. */
 export function sha256Bytes(input: Uint8Array): Uint8Array {
-  return new Uint8Array(createHash("sha256").update(input).digest());
+  return nobleSha256(input);
 }
 
 /**
@@ -54,7 +60,7 @@ export function sha256Bytes(input: Uint8Array): Uint8Array {
  * alongside the shoe order.
  */
 export function randomSalt(): string {
-  return randomBytes(32).toString("hex");
+  return bytesToHex(randomBytes(32));
 }
 
 /**
@@ -66,23 +72,9 @@ export function signingBytes(blob: Unsigned<GameBlob> | GameBlob): Uint8Array {
   return new TextEncoder().encode(canonicalJson(rest));
 }
 
-/** DER SPKI header for a raw Ed25519 public key. */
-const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
-
-function publicKeyFromAgentId(agentId: string) {
-  if (!/^[0-9a-fA-F]{64}$/.test(agentId)) {
-    throw new Error(`AgentId is not a 32-byte hex public key: ${agentId}`);
-  }
-  const raw = Buffer.from(agentId, "hex");
-  return createPublicKey({
-    key: Buffer.concat([ED25519_SPKI_PREFIX, raw]),
-    format: "der",
-    type: "spki",
-  });
-}
-
 /**
- * Verify that `signature` (hex) over `message` was made by `agentId`.
+ * Verify that `signature` (hex) over `message` was made by `agentId` (the
+ * hex-encoded raw 32-byte Ed25519 public key).
  *
  * Returns false rather than throwing on malformed input: these values come
  * from the network and a bad blob must not take the process down.
@@ -93,13 +85,9 @@ export function verifySignature(
   signature: string,
 ): boolean {
   try {
+    if (!/^[0-9a-fA-F]{64}$/.test(agentId)) return false;
     if (!/^[0-9a-fA-F]{128}$/.test(signature)) return false;
-    return verify(
-      null,
-      message,
-      publicKeyFromAgentId(agentId),
-      Buffer.from(signature, "hex"),
-    );
+    return ed25519.verify(hexToBytes(signature), message, hexToBytes(agentId));
   } catch {
     return false;
   }

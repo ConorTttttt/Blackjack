@@ -1,0 +1,7 @@
+manifest_version: '0'
+name: blackjack
+ui:
+  # a .zip of ui/dist — produced by `npm run package` in ui/
+  path: ../../ui/dist.zip
+happ:
+  path: ./blackjack.happ

@@ -36,6 +36,33 @@ turn the player enters a bet, then `h`/`s`/`d` to hit, stand, or double.
 Add `--auto` to the player to let a cautious bot bet flat and hit below 17.
 Across machines, pass the address the relay prints as `--relay /ip4/...`.
 
+## Play in the browser
+
+The player seat also runs in a browser, against the same Node dealer over the
+same Peerkit network — no game server is added. The dealer and relay still run
+in a terminal.
+
+```bash
+# Terminal 1 — the relay (prints a ready-made browser URL)
+npm run relay -- --game g1
+
+# Terminal 2 — the dealer
+npm run deal -- --game g1 --profile house
+
+# Terminal 3 — the web dev server
+npm run web
+```
+
+Open the `http://localhost:5173/?game=g1&relay=…` link the relay printed. The
+relay multiaddr is remembered in `localStorage`, so later visits only need
+`?game=g1`. `npm run web:build` produces a static bundle in `web-dist/`.
+
+The browser build swaps two Node-only seams — the libp2p node is built with
+WebRTC + circuit-relay-v2 (`web/table-client.ts`) and the identity is kept in
+`localStorage` (`web/keystore.ts`) — and reuses `deck.ts`, `deck-commit.ts`,
+`game-state.ts`, `table-engine.ts` and `crypto.ts` unchanged. Every card proof
+and the end-of-round shoe audit run in the browser exactly as in the terminal.
+
 ## How it works
 
 ### Blobs
@@ -120,6 +147,10 @@ npm run test:cheat    # a dealer that swaps a card is caught on that deal, befor
 npm run typecheck
 ```
 
+`npm run web:smoke` is a headless check of the browser player's networking
+path: it builds the browser libp2p client in Node, connects to a running relay
+and dealer, and plays one round to a clean shoe audit.
+
 ## Layout
 
 ```
@@ -138,6 +169,12 @@ src/
   secret-store.ts       the dealer's local persistence of each round's sealed shoe
   paths.ts              on-disk locations
   ui/terminal.ts        the terminal front-end
+web/
+  main.ts               browser entry point for the player seat
+  table-client.ts       the browser's Peerkit seat (WebRTC + circuit-relay libp2p)
+  keystore.ts           the player's identity, kept in localStorage
+  ui.ts                 the "Cyan Royale" felt-table view
+  shims/                node:net / node:crypto / secret-store stubs for the bundle
 ```
 
 ## Limitations

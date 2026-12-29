@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html class="dark" lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta content="width=device-width, initial-scale=1.0" name="viewport" />
+    <title>Cyan Royale — Blackjack on Peerkit</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Playfair+Display:wght@500;600;700&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=swap"
+      rel="stylesheet"
+    />
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script id="tailwind-config">
+      tailwind.config = {
+        darkMode: "class",
+        theme: {
+          extend: {
+            colors: {
+              error: "#ffb4ab",
+              "on-surface-variant": "#bdc9ca",
+              "surface-container-highest": "#2f353d",
+              "primary-container": "#007f88",
+              "on-primary-container": "#e9fdff",
+              "on-primary": "#00363b",
+              outline: "#879394",
+              "outline-variant": "#3e494a",
+              surface: "#0e141a",
+              "surface-container-high": "#242a32",
+              "secondary-container": "#00d2c1",
+              "on-secondary-container": "#00554d",
+              "on-background": "#dde3ec",
+              "surface-container-lowest": "#090f15",
+              "surface-container-low": "#161c23",
+              "surface-container": "#1a2027",
+              "surface-dim": "#0e141a",
+              "on-surface": "#dde3ec",
+              background: "#0e141a",
+              "surface-bright": "#343a41",
+              primary: "#77d5de",
+              "surface-tint": "#77d5de",
+              secondary: "#46efdd",
+              "on-secondary": "#003732",
+              "surface-variant": "#2f353d",
+              tertiary: "#50dad9",
+              "tertiary-container": "#008080",
+              "error-container": "#93000a",
+              "on-error": "#690005",
+            },
+            fontFamily: {
+              display: ["Playfair Display", "serif"],
+              sans: ["Manrope", "system-ui", "sans-serif"],
+            },
+          },
+        },
+      };
+    </script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: #0e141a;
+      }
+      ::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: #2f353d;
+        border-radius: 4px;
+      }
+      .material-symbols-outlined {
+        font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 24;
+      }
+    </style>
+  </head>
+  <body class="bg-surface text-on-surface font-sans antialiased min-h-screen">
+    <div id="app"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

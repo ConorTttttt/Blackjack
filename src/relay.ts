@@ -56,6 +56,13 @@ async function main(): Promise<void> {
   console.log(`    npm run play -- --game ${gameId} --profile you\n`);
   console.log("  From another machine, pass one of these as --relay:\n");
   for (const address of addresses) console.log(`    ${address}`);
+
+  const webAddr = addresses.find((a) => a.includes("/127.0.0.1/")) ?? addresses[0];
+  if (webAddr) {
+    const url = `http://localhost:5173/?game=${encodeURIComponent(gameId)}&relay=${encodeURIComponent(webAddr)}`;
+    console.log("\n  To play in the browser, run `npm run web` in another terminal and open:\n");
+    console.log(`    ${url}`);
+  }
   console.log("\n  Ctrl-C to stop.\n");
 
   const stop = () => {

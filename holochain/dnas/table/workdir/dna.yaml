@@ -1,0 +1,14 @@
+manifest_version: '0'
+name: table
+integrity:
+  network_seed: null
+  properties: null
+  zomes:
+    - name: table_integrity
+      path: ../../../target/wasm32-unknown-unknown/release/table_integrity.wasm
+coordinator:
+  zomes:
+    - name: table
+      path: ../../../target/wasm32-unknown-unknown/release/table.wasm
+      dependencies:
+        - name: table_integrity
