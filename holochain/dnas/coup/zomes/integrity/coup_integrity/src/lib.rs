@@ -1,5 +1,5 @@
-//! Integrity zome for the coup DNA: Dragon Tiger, Baccarat, Andar Bahar and
-//! Roulette.
+//! Integrity zome for the coup DNA: Dragon Tiger, Baccarat, Andar Bahar,
+//! Roulette, Sic Bo and Three Card Poker.
 //!
 //! The same DNA plays two parts, told apart by its properties:
 //! - **lobby** (no properties): dealers post offers for any of the games, players
@@ -19,6 +19,12 @@
 //! computes the same coup from it. If the dealer never publishes one, any player
 //! may publish a `Claim` instead.
 //!
+//! Poker has one choice to make, so two more steps come before the `Deal`:
+//!
+//! ```text
+//! ... SeedReveal <- Show (the players' cards) <- Decision (play or fold) <- Deal
+//! ```
+//!
 //! `validate` cannot see what an entry leaves out; readers check that against
 //! the records they hold (see `judge` in the coordinator).
 //!
@@ -29,11 +35,11 @@
 use hdi::prelude::*;
 
 use blackjack_core::{
-    deal_order, is_legal_deck, joint_seed, reveal_matches_root, seed_hash, Card, DECK_SIZE,
-    MAX_PLAYERS,
+    deal_order, is_legal_deck, joint_seed, reveal_matches_root, seed_hash, verify_card_proof,
+    Card, CardProof, DECK_SIZE, MAX_PLAYERS,
 };
 use coup_core::{
-    check_stakes, dealer_defaults, seed_withheld, settle, BetResult, Coup, Game, Stake,
+    check_stakes, dealer_defaults, poker, seed_withheld, settle, BetResult, Coup, Game, Stake,
 };
 
 // ---------------------------------------------------------------- the seats
@@ -203,6 +209,34 @@ pub struct SeedReveal {
     pub seed: [u8; 32],
 }
 
+/// A card opened ahead of the rest of the deck.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    pub card: Card,
+    pub proof: CardProof,
+}
+
+/// Poker: the dealer shows the players their cards, one hand for each of
+/// `reveals`, which follow the same rules as a [`Deal`]'s. Everyone at the table
+/// sees them; they play against the dealer, not each other.
+#[hdk_entry_helper]
+#[derive(Clone)]
+pub struct Show {
+    pub round: u32,
+    pub open: ActionHash,
+    pub reveals: Vec<ActionHash>,
+    pub hands: Vec<Vec<Shown>>,
+}
+
+/// Poker: a player plays the hand they were shown, or folds it.
+#[hdk_entry_helper]
+#[derive(Clone)]
+pub struct Decision {
+    pub round: u32,
+    pub show: ActionHash,
+    pub play: bool,
+}
+
 /// The dealer opens the sealed deck, which settles the round. `reveals` are the
 /// seeds, in seat order, that say which cards come out first. A bet may only be
 /// missing once its time to reveal has run out, and is then lost.
@@ -212,6 +246,11 @@ pub struct Deal {
     pub round: u32,
     pub open: ActionHash,
     pub reveals: Vec<ActionHash>,
+    /// Poker only: the hands these cards follow, and what the players made of
+    /// them, in seat order. One may only be missing once its time has run out; the
+    /// hand is then played by the book.
+    pub show: Option<ActionHash>,
+    pub decisions: Vec<ActionHash>,
     pub cards: Vec<Card>,
     pub salt: [u8; 32],
 }
@@ -224,6 +263,9 @@ pub struct Claim {
     pub round: u32,
     pub open: ActionHash,
     pub reveals: Vec<ActionHash>,
+    /// As in a `Deal`, if it got as far as showing the hands.
+    pub show: Option<ActionHash>,
+    pub decisions: Vec<ActionHash>,
 }
 
 /// The dealer's one secret per round: the deck and salt behind the commitment.
@@ -254,6 +296,8 @@ pub enum EntryTypes {
     Bet(Bet),
     RoundOpen(RoundOpen),
     SeedReveal(SeedReveal),
+    Show(Show),
+    Decision(Decision),
     Deal(Deal),
     Claim(Claim),
     #[entry_type(visibility = "private")]
@@ -300,6 +344,8 @@ pub fn record_round(record: &Record) -> Option<u32> {
         EntryTypes::Bet(e) => Some(e.round),
         EntryTypes::RoundOpen(e) => Some(e.round),
         EntryTypes::SeedReveal(e) => Some(e.round),
+        EntryTypes::Show(e) => Some(e.round),
+        EntryTypes::Decision(e) => Some(e.round),
         EntryTypes::Deal(e) => Some(e.round),
         EntryTypes::Claim(e) => Some(e.round),
         EntryTypes::Offer(_)
@@ -327,8 +373,8 @@ macro_rules! game_entries {
     )*};
 }
 game_entries!(
-    Offer, Accept, Match, ShoeCommit, Bet, RoundOpen, SeedReveal, Deal, Claim, SealedShoe,
-    SecretSeed
+    Offer, Accept, Match, ShoeCommit, Bet, RoundOpen, SeedReveal, Show, Decision, Deal,
+    Claim, SealedShoe, SecretSeed
 );
 
 // ------------------------------------------------- reading a round's evidence
@@ -431,6 +477,116 @@ pub fn seed_deadline(seats: &Seats, opened: Timestamp) -> Timestamp {
     seats.after(opened, 1)
 }
 
+/// A hand at poker, and what became of it.
+#[derive(Clone)]
+pub struct PlayedHand {
+    pub bet: ActionHash,
+    pub player: AgentPubKey,
+    pub cards: [Card; 3],
+    /// `None` if the player has not said.
+    pub decision: Option<bool>,
+}
+
+impl PlayedHand {
+    pub fn value(&self) -> poker::Value {
+        poker::value(&self.cards)
+    }
+    pub fn played(&self) -> bool {
+        self.decision.unwrap_or_else(|| poker::by_the_book(self.value()))
+    }
+}
+
+/// The hands of a `Show`, with the decisions made on them.
+pub struct Hands {
+    pub list: Vec<PlayedHand>,
+    pub at: Timestamp,
+    /// When the last decision was made.
+    last: Timestamp,
+}
+
+impl Hands {
+    fn all_decided(&self) -> bool {
+        self.list.iter().all(|h| h.decision.is_some())
+    }
+    fn of(&self, bet: &ActionHash) -> Option<&PlayedHand> {
+        self.list.iter().find(|h| h.bet == *bet)
+    }
+}
+
+/// The last moment a player may play or fold.
+pub fn decision_deadline(seats: &Seats, shown: Timestamp) -> Timestamp {
+    seats.after(shown, 1)
+}
+
+/// Read the hands a `Deal` or `Claim` builds on.
+pub fn hands(
+    open_hash: &ActionHash,
+    open: &OpenRound,
+    reveals: &[ActionHash],
+    show_hash: &ActionHash,
+    decisions: &[ActionHash],
+) -> ExternResult<Hands> {
+    let show = fact::<Show>(show_hash)?;
+    if show.entry.open != *open_hash || show.entry.reveals != reveals {
+        return Err(guest_err("those hands were dealt from different seeds"));
+    }
+    let seeds = seeds(open_hash, open, reveals)?;
+    let mut list = Vec::new();
+    for (bet, hand) in seeds.bets.iter().zip(&show.entry.hands) {
+        let player = open.bets.iter().find(|b| b.hash == *bet).map(|b| b.player.clone());
+        let cards: Vec<Card> = hand.iter().map(|s| s.card).collect();
+        list.push(PlayedHand {
+            bet: bet.clone(),
+            player: player.ok_or_else(|| guest_err("a hand without a bet"))?,
+            cards: cards.try_into().map_err(|_| guest_err("a hand is three cards"))?,
+            decision: None,
+        });
+    }
+    let mut last = show.at;
+    let mut order = Vec::new();
+    for dh in decisions {
+        let d = fact::<Decision>(dh)?;
+        if d.entry.show != *show_hash {
+            return Err(guest_err("that decision is about different hands"));
+        }
+        let seat = list.iter().position(|h| h.player == d.author);
+        if let Some(i) = seat {
+            list[i].decision = Some(d.entry.play);
+        }
+        order.push(seat);
+        last = last.max(d.at);
+    }
+    if order.contains(&None) || !order.windows(2).all(|w| w[0] < w[1]) {
+        return Err(guest_err("decisions must be listed once each, in seat order"));
+    }
+    Ok(Hands {
+        list,
+        at: show.at,
+        last,
+    })
+}
+
+/// The hands a `Deal` or `Claim` cites, if it cites any.
+fn cited_hands(
+    open_hash: &ActionHash,
+    open: &OpenRound,
+    reveals: &[ActionHash],
+    show: &Option<ActionHash>,
+    decisions: &[ActionHash],
+) -> ExternResult<Option<Hands>> {
+    match show {
+        Some(show) => hands(open_hash, open, reveals, show, decisions).map(Some),
+        None if decisions.is_empty() => Ok(None),
+        None => Err(guest_err("nobody decides anything before the hands are shown")),
+    }
+}
+
+/// Which sealed cards make up the hand of the `seat`-th live bet.
+pub fn hand_positions(game: Game, order: &[u16], seat: usize) -> Vec<u16> {
+    let n = game.own_cards();
+    order[seat * n..(seat + 1) * n].to_vec()
+}
+
 /// The result of one live bet.
 #[derive(Clone)]
 pub struct SettledBet {
@@ -468,8 +624,22 @@ pub fn deal_result(game: Game, d: &Deal) -> ExternResult<(Coup, Vec<SettledBet>)
         .into_iter()
         .map(|i| d.cards[i as usize])
         .collect();
-    let coup = coup_core::deal(game, &draw);
-    let results = results(open, &seeds.bets, |b| settle(game, coup.winner(), &b.stakes));
+    let coup = coup_core::deal(game, &draw[game.own_cards() * open.bets.len()..]);
+    let hands = cited_hands(&d.open, &open, &d.reveals, &d.show, &d.decisions)?;
+    if (game.own_cards() > 0) != hands.is_some() {
+        return Err(guest_err("the players' hands come first, if the game has any"));
+    }
+    let result = |b: &LiveBet| match (&coup, hands.as_ref().and_then(|h| h.of(&b.hash))) {
+        (Coup::Showdown(dealer), Some(hand)) if hand.played() => {
+            poker::showdown(&b.stakes, hand.value(), poker::value(&dealer.cards))
+        }
+        (Coup::Showdown(_), _) => poker::fold(&b.stakes),
+        (_, _) => match coup.winner() {
+            Some(winner) => settle(game, winner, &b.stakes),
+            None => seed_withheld(&b.stakes),
+        },
+    };
+    let results = results(open, &seeds.bets, result);
     Ok((coup, results))
 }
 
@@ -478,11 +648,19 @@ pub fn claim_result(seats: &Seats, c: &Claim) -> ExternResult<(Timestamp, Vec<Se
     let open = open_round(&c.open)?;
     let seeds = seeds(&c.open, &open, &c.reveals)?;
     // Everyone still silent gets their time first, then the dealer does.
-    let overdue = match seeds.last {
-        Some(last) if seeds.bets.len() == open.bets.len() => seats.after(last, 1),
+    let hands = cited_hands(&c.open, &open, &c.reveals, &c.show, &c.decisions)?;
+    let overdue = match (&hands, seeds.last) {
+        (Some(h), _) if h.all_decided() => seats.after(h.last, 1),
+        (Some(h), _) => seats.after(h.at, 2),
+        (None, Some(last)) if seeds.bets.len() == open.bets.len() => seats.after(last, 1),
         _ => seats.after(open.at, 2),
     };
-    let results = results(open, &seeds.bets, |b| dealer_defaults(seats.game, &b.stakes));
+    let result = |b: &LiveBet| match hands.as_ref().and_then(|h| h.of(&b.hash)) {
+        Some(hand) if !hand.played() => poker::fold(&b.stakes),
+        Some(hand) => poker::dealer_defaults(&b.stakes, Some(hand.value())),
+        None => dealer_defaults(seats.game, &b.stakes),
+    };
+    let results = results(open, &seeds.bets, result);
     Ok((overdue, results))
 }
 
@@ -704,6 +882,52 @@ fn validate_table_entry(
             );
         }
 
+        EntryTypes::Show(s) => {
+            require!(is_dealer, "only the dealer shows cards");
+            let size = seats.game.own_cards();
+            require!(size > 0, "nobody has cards of their own in this game");
+            let open = open_round(&s.open)?;
+            require!(open.round == s.round, "those hands are for a different round");
+            let seeds = seeds(&s.open, &open, &s.reveals)?;
+            require!(
+                s.reveals.len() == open.bets.len()
+                    || action.timestamp >= seed_deadline(&seats, open.at),
+                "a player still has time to reveal their seed"
+            );
+            require!(
+                s.hands.len() == s.reveals.len() && s.hands.iter().all(|h| h.len() == size),
+                "every player still in gets three cards"
+            );
+            let root = fact::<ShoeCommit>(&open.commit)?.entry.merkle_root;
+            let order = deal_order(&root, &joint_seed(&seeds.values));
+            for (bet, hand) in seeds.bets.iter().zip(&s.hands) {
+                let seat = open.bets.iter().position(|b| b.hash == *bet).unwrap_or(0);
+                let positions = hand_positions(seats.game, &order, seat);
+                require!(
+                    positions
+                        .iter()
+                        .zip(hand)
+                        .all(|(at, s)| verify_card_proof(&root, *at, &s.card, &s.proof)),
+                    "those are not the cards this player was dealt"
+                );
+            }
+        }
+
+        EntryTypes::Decision(d) => {
+            let show = fact::<Show>(&d.show)?;
+            require!(show.entry.round == d.round, "decision is for a different round");
+            let open = open_round(&show.entry.open)?;
+            let dealt = hands(&show.entry.open, &open, &show.entry.reveals, &d.show, &[])?;
+            require!(
+                dealt.list.iter().any(|h| h.player == *me),
+                "you have no hand in this round"
+            );
+            require!(
+                action.timestamp <= decision_deadline(&seats, show.at),
+                "the time to decide has run out"
+            );
+        }
+
         EntryTypes::Deal(d) => {
             require!(is_dealer, "only the dealer deals");
             let open = open_round(&d.open)?;
@@ -714,6 +938,17 @@ fn validate_table_entry(
                     || action.timestamp >= seed_deadline(&seats, open.at),
                 "a player still has time to reveal their seed"
             );
+            let hands = cited_hands(&d.open, &open, &d.reveals, &d.show, &d.decisions)?;
+            require!(
+                (seats.game.own_cards() > 0) == hands.is_some(),
+                "the players' hands come first, if the game has any"
+            );
+            if let Some(h) = &hands {
+                require!(
+                    h.all_decided() || action.timestamp >= decision_deadline(&seats, h.at),
+                    "a player still has time to decide"
+                );
+            }
             require!(is_legal_deck(&d.cards), "that is not a legal 52-card deck");
             let root = fact::<ShoeCommit>(&open.commit)?.entry.merkle_root;
             require!(

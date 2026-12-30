@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use coup_core::{Coup, Game, Outcome, Side, Stake};
+use blackjack_core::Card;
+use coup_core::{poker::Category, Coup, Game, Outcome, Side, Stake};
 use coup_integrity::*;
 use holochain::prelude::*;
 use holochain::sweettest::*;
@@ -20,11 +21,18 @@ pub struct PlaceBetInput {
     pub stakes: Vec<Stake>,
 }
 
+#[derive(serde::Serialize, Debug)]
+pub struct DecideInput {
+    pub round: u32,
+    pub play: bool,
+}
+
 #[derive(serde::Deserialize, Debug, PartialEq, Eq, Clone)]
 #[serde(tag = "step", rename_all = "snake_case")]
 pub enum DealerStep {
     Committed,
     Opened,
+    Shown,
     Settled,
     WaitingOnPlayers,
     Idle,
@@ -35,6 +43,9 @@ pub struct SeatView {
     pub player: AgentPubKey,
     pub bet: Option<u32>,
     pub stakes: Vec<Stake>,
+    pub cards: Option<[Card; 3]>,
+    pub hand: Option<Category>,
+    pub played: Option<bool>,
     pub outcome: Option<Outcome>,
     pub delta: Option<i64>,
 }
@@ -60,6 +71,8 @@ pub struct Held {
     pub bets: Vec<ActionHash>,
     pub opens: Vec<ActionHash>,
     pub seeds: Vec<ActionHash>,
+    pub shows: Vec<ActionHash>,
+    pub decisions: Vec<ActionHash>,
     pub deals: Vec<ActionHash>,
 }
 
@@ -216,6 +229,11 @@ impl Table {
         }
         self.drive_dealer().await;
         assert_eq!(self.view(1).await.phase, "shuffling");
+    }
+    pub async fn decide(&self, i: usize, play: bool) -> Result<ActionHash, String> {
+        let r = self.call(i, "decide", DecideInput { round: ROUND, play }).await;
+        self.sync().await;
+        r
     }
     pub async fn open_seed(&self, i: usize) {
         assert!(self.call::<_, bool>(i, "player_advance", ROUND).await.unwrap());

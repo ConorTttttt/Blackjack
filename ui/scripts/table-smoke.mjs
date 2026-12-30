@@ -129,6 +129,8 @@ try {
             baccarat: ["player", "banker"],
             andar_bahar: ["andar", "bahar"],
             roulette: ["red", { straight: 17 }],
+            sic_bo: ["small", { combo: [2, 5] }],
+            three_card_poker: ["ante", "ante"],
           }[game];
           await call("place_bet", {
             round,
@@ -139,6 +141,8 @@ try {
           bet = true;
         } else if (v.phase === "shuffling") {
           await call("player_advance", round);
+        } else if (v.phase === "deciding" && seat.cards && seat.played == null) {
+          await call("decide", { round, play: who === "alice" });
         } else if (v.phase === "playing" && seat.status === "deciding") {
           await call("player_move", { round, step: seat.step, action: "stand" });
         }

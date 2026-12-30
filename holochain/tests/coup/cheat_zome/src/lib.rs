@@ -28,6 +28,8 @@ raw!(
     raw_bet: Bet,
     raw_open: RoundOpen,
     raw_seed: SeedReveal,
+    raw_show: Show,
+    raw_decision: Decision,
     raw_deal: Deal,
     raw_claim: Claim,
 );
@@ -39,6 +41,8 @@ pub struct Held {
     pub bets: Vec<ActionHash>,
     pub opens: Vec<ActionHash>,
     pub seeds: Vec<ActionHash>,
+    pub shows: Vec<ActionHash>,
+    pub decisions: Vec<ActionHash>,
     pub deals: Vec<ActionHash>,
 }
 
@@ -58,6 +62,8 @@ pub fn held(round: u32) -> ExternResult<Held> {
             Some(EntryTypes::Bet(_)) => out.bets.push(ah),
             Some(EntryTypes::RoundOpen(_)) => out.opens.push(ah),
             Some(EntryTypes::SeedReveal(_)) => out.seeds.push(ah),
+            Some(EntryTypes::Show(_)) => out.shows.push(ah),
+            Some(EntryTypes::Decision(_)) => out.decisions.push(ah),
             Some(EntryTypes::Deal(_)) => out.deals.push(ah),
             _ => {}
         }
@@ -149,4 +155,9 @@ pub fn forged_commit_verdicts(good: ActionHash) -> ExternResult<(bool, bool)> {
 pub fn my_seeds(_: ()) -> ExternResult<Vec<ActionHash>> {
     let filter = ChainQueryFilter::new().entry_type(UnitEntryTypes::SeedReveal.try_into()?);
     Ok(query(filter)?.iter().map(|r| r.action_address().clone()).collect())
+}
+
+#[hdk_extern]
+pub fn read_show(show: ActionHash) -> ExternResult<Show> {
+    Ok(fact::<Show>(&show)?.entry)
 }

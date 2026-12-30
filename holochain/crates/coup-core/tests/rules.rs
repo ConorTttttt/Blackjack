@@ -7,7 +7,7 @@ use coup_core::{
 fn deal(game: Game, draw: &[Card]) -> Hands {
     match coup_core::deal(game, draw) {
         Coup::Hands(h) => h,
-        Coup::Pocket(_) => panic!("{game:?} is played with hands"),
+        _ => panic!("{game:?} is not played with two hands"),
     }
 }
 
@@ -114,7 +114,14 @@ fn payouts() {
     assert_eq!(pay(Baccarat, "3 3 3 3", Side::Tie, 50), (Win, 400));
 }
 
-const GAMES: [Game; 4] = [Game::DragonTiger, Game::Baccarat, Game::AndarBahar, Game::Roulette];
+const GAMES: [Game; 6] = [
+    Game::DragonTiger,
+    Game::Baccarat,
+    Game::AndarBahar,
+    Game::Roulette,
+    Game::SicBo,
+    Game::ThreeCardPoker,
+];
 
 /// Every spot there is, plus some there are not.
 fn spots() -> Vec<Side> {
@@ -123,6 +130,10 @@ fn spots() -> Vec<Side> {
     all.extend([Red, Black, Even, Odd, Low, High]);
     all.extend((0..=40).map(Straight));
     all.extend((0..=5).flat_map(|n| [Dozen(n), Column(n)]));
+    all.extend([Small, Big, AnyTriple, Roll([1, 1, 1]), Ante, PairPlus]);
+    all.extend((0..=20).map(Total));
+    all.extend((0..=8).flat_map(|n| [Single(n), Double(n), Triple(n)]));
+    all.extend((0..=7).flat_map(|a| (0..=7).map(move |b| Combo(a, b))));
     all
 }
 
@@ -160,7 +171,7 @@ fn a_dealer_never_does_better_by_quitting() {
 #[test]
 fn only_the_games_own_spots_can_be_backed() {
     let count = GAMES.map(|g| offered(g).len());
-    assert_eq!(count, [3, 3, 2, 37 + 6 + 3 + 3]);
+    assert_eq!(count, [3, 3, 2, 37 + 6 + 3 + 3, 2 + 14 + 3 * 6 + 1 + 15, 2]);
     assert!(!Game::Baccarat.offers(Side::Dragon) && !Game::DragonTiger.offers(Side::Banker));
     assert!(!Game::AndarBahar.offers(Side::Tie) && !Game::Roulette.offers(Side::Tie));
 
@@ -240,10 +251,11 @@ fn every_pocket_is_as_likely_as_the_next() {
     }
 }
 
-/// The whole way a real spin goes: a sealed deck, dealt in the joint order.
+/// The whole way a real round goes: a sealed deck, dealt in the joint order.
 #[test]
-fn shuffled_decks_spin_evenly() {
+fn shuffled_decks_spin_and_roll_evenly() {
     let mut hits = [0u32; 37];
+    let mut rolls = [0u32; 216];
     for i in 0..37_000u32 {
         let mut seed = [7u8; 32];
         seed[..4].copy_from_slice(&i.to_be_bytes());
@@ -255,10 +267,20 @@ fn shuffled_decks_spin_evenly() {
             panic!("no pocket");
         };
         hits[n as usize] += 1;
+        let Coup::Dice([a, b, c]) = coup_core::deal(Game::SicBo, &draw) else {
+            panic!("no dice");
+        };
+        rolls[(a - 1) as usize * 36 + (b - 1) as usize * 6 + (c - 1) as usize] += 1;
     }
     // Chi-squared with 36 degrees of freedom: 68 is one chance in a thousand.
-    let chi: f64 = hits.iter().map(|h| (f64::from(*h) - 1000.0).powi(2) / 1000.0).sum();
-    assert!(chi < 68.0, "{chi}: {hits:?}");
+    let chi = |seen: &[u32]| -> f64 {
+        let even = 37_000.0 / seen.len() as f64;
+        seen.iter().map(|h| (f64::from(*h) - even).powi(2) / even).sum()
+    };
+    assert!(chi(&hits) < 68.0, "{}: {hits:?}", chi(&hits));
+    // All 216 throws, so the dice neither favour a face nor follow each other;
+    // with 215 degrees of freedom, 283 is one chance in a thousand.
+    assert!(chi(&rolls) < 283.0, "{}: {rolls:?}", chi(&rolls));
 }
 
 #[test]
@@ -331,4 +353,34 @@ fn baccarat_matches_the_published_odds() {
     assert_eq!(total, 52 * 51 * 50 * 49 * 48 * 47);
     let pct = wins.map(|w| (w as f64 / total as f64 * 10_000.0).round() / 100.0);
     assert_eq!(pct, [45.96, 44.68, 9.36]);
+}
+
+#[test]
+fn sic_bo_spots_win_when_they_should_and_favour_the_house() {
+    use Side::*;
+    let game = Game::SicBo;
+    let d = |dice, side| settle(game, Roll(dice), &[on(side, 10)]).delta;
+    assert_eq!((d([2, 3, 5], Small), d([2, 3, 5], Big)), (10, -10));
+    assert_eq!((d([2, 2, 2], Small), d([5, 5, 5], Big)), (-10, -10)); // triples take both
+    assert_eq!([[4, 1, 2], [4, 1, 4], [4, 4, 4], [1, 2, 3]].map(|r| d(r, Single(4))), [10, 20, 30, -10]);
+    assert_eq!((d([6, 1, 6], Double(6)), d([6, 1, 6], Triple(6))), (100, -10));
+    assert_eq!((d([3, 3, 3], Triple(3)), d([3, 3, 3], AnyTriple)), (1800, 300));
+    assert_eq!((d([5, 1, 2], Combo(1, 5)), d([5, 5, 2], Combo(1, 5))), (50, -10));
+
+    // What a unit on each spot loses over all 216 throws, by the published odds.
+    let net = |side| -> i64 {
+        let mut sum = 0;
+        for i in 0..216u8 {
+            let dice = [i / 36 + 1, i / 6 % 6 + 1, i % 6 + 1];
+            sum += settle(game, Roll(dice), &[on(side, 1)]).delta;
+        }
+        sum
+    };
+    for n in 1..=6 {
+        assert_eq!([Single(n), Double(n), Triple(n)].map(net), [-17, -40, -35]);
+    }
+    assert_eq!([Small, Big, AnyTriple, Combo(2, 5)].map(net), [-6, -6, -30, -36]);
+    let totals: Vec<_> = (4..=17).map(|n| net(Total(n))).collect();
+    assert_eq!(totals[..7], [-33, -30, -36, -21, -27, -41, -27]);
+    assert!(totals.iter().eq(totals.iter().rev()));
 }

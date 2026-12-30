@@ -17,6 +17,8 @@
   /** What the betting controls need from here. */
   type Bets = { busy: boolean; closes: string | null; place: (stakes: Stake[]) => void };
 
+  type Decide = { busy: boolean; closes: string | null; choose: (play: boolean) => void };
+
   let {
     table,
     game,
@@ -27,6 +29,7 @@
     top,
     board,
     bets,
+    decide,
   }: {
     table: Table;
     game: CoupGameId;
@@ -42,6 +45,8 @@
     /** where the chips go */
     board: Snippet;
     bets: Snippet<[Bets]>;
+    /** poker: play or fold */
+    decide?: Snippet<[Decide]>;
   } = $props();
 
   let v = $derived(table.coup);
@@ -68,8 +73,14 @@
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
   }
 
+  let deciding = $derived(
+    v?.phase === "deciding" && me?.cards != null && me.played == null && now < (v.decide_by ?? 0),
+  );
+
   let hint = $derived.by(() => {
     switch (v?.phase) {
+      case "deciding":
+        return deciding ? "Play or fold?" : "Waiting for the others to decide";
       case "betting":
         return me?.bet != null ? "Waiting for the other bets" : "Place your bet";
       case "shuffling":
@@ -114,7 +125,7 @@
   <div class="mid" aria-live="polite">
     <span
       class="sign"
-      class:accent={v?.phase === "betting"}
+      class:accent={v?.phase === "betting" || deciding}
       class:danger={v?.phase === "disputed"}
       class:ok={over}
     >
@@ -148,6 +159,12 @@
       busy,
       closes: left(v?.betting_closes),
       place: (stakes) => void guard(() => table.placeBet(stakes)),
+    })}
+  {:else if deciding && decide}
+    {@render decide({
+      busy,
+      closes: left(v?.decide_by),
+      choose: (play) => void guard(() => table.decide(play)),
     })}
   {:else if over || v?.phase === "disputed"}
     <div class="row wrap">

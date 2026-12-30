@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Table } from "../lib/client.svelte";
-  import { COUP_OUTCOME_TEXT, OUTCOME_TEXT, sideText, winnerText, type RoundSummary, type Stake } from "../lib/types";
+  import { COUP_OUTCOME_TEXT, OUTCOME_TEXT, sideText, winnerText, type RoundSummary, type Side, type Stake } from "../lib/types";
 
   let { table }: { table: Table } = $props();
   let h = $derived(table.history);
@@ -13,6 +13,8 @@
     s.length > 4 ? `${s.length} spots` : s.map((x) => sideText(x.on)).join(", ");
   const wager = (r: RoundSummary) =>
     r.bet == null ? "—" : `bet ${fmt(r.bet)}${r.stakes ? ` on ${spots(r.stakes)}` : ""}`;
+  const cameUp = (w: Side) =>
+    typeof w === "object" && "roll" in w ? `rolled ${sideText(w)}` : `${winnerText(w)} won`;
   const when = (ms: number) =>
     ms > 0 ? new Date(ms).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "—";
 </script>
@@ -44,7 +46,7 @@
     {#each [...h.rounds].reverse() as hand (hand.round)}
       <div class="hrow">
         <span class="rnd mono">#{hand.round}</span>
-        <span class="bet">{wager(hand)}{hand.winner ? ` · ${winnerText(hand.winner)} won` : ""}</span>
+        <span class="bet">{wager(hand)}{hand.winner ? ` · ${cameUp(hand.winner)}` : ""}</span>
         {#if hand.disputed}
           <span class="pill danger">dispute</span>
         {:else if hand.settled}

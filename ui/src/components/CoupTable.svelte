@@ -9,7 +9,7 @@
   import { shortHash } from "../lib/hash";
   import { sideText, winnings, type Card, type CoupGameId, type NamedSide } from "../lib/types";
 
-  type HandsGame = Exclude<CoupGameId, "roulette">;
+  type HandsGame = Extract<CoupGameId, "dragon_tiger" | "baccarat" | "andar_bahar">;
   let { table, game }: { table: Table; game: HandsGame } = $props();
 
   const GAME: Record<HandsGame, { sides: NamedSide[]; title: string; rules: string }> = {

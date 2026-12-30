@@ -1,13 +1,16 @@
-//! Coordinator zome for the coup DNA (Dragon Tiger, Baccarat, Andar Bahar and
-//! Roulette): the mechanical duties of each seat, and one answer to "what is the state of this round?".
+//! Coordinator zome for the coup DNA (Dragon Tiger, Baccarat, Andar Bahar,
+//! Roulette, Sic Bo and Three Card Poker): the mechanical duties of each seat, and
+//! one answer to "what is the state of this round?".
 //!
 //! The dealer's app loops `dealer_advance`, a player's loops `player_advance`,
-//! and people only bet.
+//! and people only bet, and at poker decide what to do with their cards.
 
 use hdk::prelude::*;
 
-use blackjack_core::{seed_hash, shoe_root, shuffle_with_seed};
-use coup_core::{check_stakes, total, Coup, Game, Outcome, Side, Stake};
+use blackjack_core::{
+    build_layers, card_proof, deal_order, joint_seed, seed_hash, shoe_root, shuffle_with_seed, Card,
+};
+use coup_core::{check_stakes, needed, poker, total, Coup, Game, Outcome, Side, Stake};
 use coup_integrity::*;
 
 mod live;
@@ -122,6 +125,11 @@ impl Book {
 /// Holochain stops an agent future-dating its chain to fake having waited.
 const CLOCK_SKEW_MICROS: i64 = 60_000_000;
 
+fn latest_believable() -> ExternResult<Timestamp> {
+    let now = sys_time()?.as_micros();
+    Ok(Timestamp::from_micros(now.saturating_add(CLOCK_SKEW_MICROS)))
+}
+
 /// One round as this conductor knows it.
 struct Table {
     seats: Seats,
@@ -177,6 +185,40 @@ impl Table {
             .collect()
     }
 
+    /// The players' hands at poker, once they can be seen.
+    fn show(&self) -> ExternResult<Option<Found<Show>>> {
+        let Some(open) = &self.open else {
+            return Ok(None);
+        };
+        let latest = latest_believable()?;
+        Ok(self
+            .book
+            .first::<Show>(|s| s.entry.open == open.hash)
+            .filter(|s| s.at <= latest))
+    }
+
+    /// What each player did with their hand, in seat order.
+    fn decisions(&self, show: &Found<Show>) -> Vec<Found<Decision>> {
+        self.seats
+            .players
+            .iter()
+            .filter_map(|p| {
+                self.book
+                    .first::<Decision>(|d| d.author == *p && d.entry.show == show.hash)
+            })
+            .collect()
+    }
+
+    /// The hands that were shown, with the decisions so far.
+    fn hands(&self) -> ExternResult<Option<Hands>> {
+        let (Some(open), Some(show)) = (&self.open, self.show()?) else {
+            return Ok(None);
+        };
+        let decisions: Vec<_> = self.decisions(&show).into_iter().map(|d| d.hash).collect();
+        let round = open_round(&open.hash)?;
+        hands(&open.hash, &round, &show.entry.reveals, &show.hash, &decisions).map(Some)
+    }
+
     fn judge(&self) -> ExternResult<Judgement> {
         let Some(open) = &self.open else {
             return Ok(Judgement::Open);
@@ -190,8 +232,22 @@ impl Table {
                 .iter()
                 .any(|r| r.at <= deadline && !used.contains(&r.hash))
         };
-        let now = sys_time()?.as_micros();
-        let dated_ahead = |at: Timestamp| at.as_micros() > now.saturating_add(CLOCK_SKEW_MICROS);
+        let latest = latest_believable()?;
+        let dated_ahead = |at: Timestamp| at > latest;
+
+        // The first hands shown stand, and so does each player's first decision.
+        let show = self.show()?;
+        if show.as_ref().is_some_and(|s| ignores_a_seed(&s.entry.reveals)) {
+            return Ok(Judgement::Disputed);
+        }
+        let decisions = show.as_ref().map_or(Vec::new(), |s| self.decisions(s));
+        let ignores_a_decision = |used: &[ActionHash], by: Timestamp| {
+            decisions.iter().any(|d| d.at <= by && !used.contains(&d.hash))
+        };
+        let other_hands = |cited: &Option<ActionHash>, by: Timestamp| match &show {
+            Some(s) if s.at <= by => cited.as_ref() != Some(&s.hash),
+            _ => false,
+        };
 
         let deal = self
             .book
@@ -203,13 +259,18 @@ impl Table {
             .all::<Claim>()
             .filter(|c| c.entry.open == open.hash)
             .filter(|c| !dated_ahead(c.at) && !ignores_a_seed(&c.entry.reveals))
+            .filter(|c| !other_hands(&c.entry.show, c.at))
+            .filter(|c| !ignores_a_decision(&c.entry.decisions, c.at))
             .min_by_key(|c| (c.at, c.hash.clone()));
 
         // Whichever came first stands: a late deal is still the true result, but
         // not once somebody has collected, nor the other way round.
         match (deal, claim) {
             (Some(d), c) if c.as_ref().map_or(true, |c| d.at <= c.at) => {
-                if ignores_a_seed(&d.entry.reveals) {
+                if ignores_a_seed(&d.entry.reveals)
+                    || other_hands(&d.entry.show, d.at)
+                    || ignores_a_decision(&d.entry.decisions, latest)
+                {
                     return Ok(Judgement::Disputed);
                 }
                 // An error means evidence is still on its way; look again later.
@@ -232,10 +293,19 @@ impl Table {
             .open
             .as_ref()
             .ok_or_else(|| guest_err("nothing is at stake in this round yet"))?;
+        let show = self.show()?;
         Ok(Claim {
             round,
             open: open.hash.clone(),
-            reveals: self.seeds().into_iter().map(|r| r.hash).collect(),
+            reveals: match &show {
+                Some(s) => s.entry.reveals.clone(),
+                None => self.seeds().into_iter().map(|r| r.hash).collect(),
+            },
+            decisions: match &show {
+                Some(s) => self.decisions(s).into_iter().map(|d| d.hash).collect(),
+                None => Vec::new(),
+            },
+            show: show.map(|s| s.hash),
         })
     }
 }
@@ -295,6 +365,8 @@ pub enum DealerStep {
     Committed,
     /// Closed betting.
     Opened,
+    /// Poker: showed the players their cards.
+    Shown,
     /// Opened the deck, which settles the round.
     Settled,
     /// Nothing to do until a player acts.
@@ -347,6 +419,37 @@ pub fn dealer_advance(round: u32) -> ExternResult<DealerStep> {
         return Ok(DealerStep::Idle);
     }
 
+    if t.seats.game.own_cards() > 0 {
+        if let Some(show) = t.show()? {
+            let decisions = t.decisions(&show);
+            let too_late = decision_deadline(&t.seats, show.at)
+                .as_micros()
+                .saturating_add(GRACE_MICROS);
+            if decisions.len() < show.entry.hands.len() && now < too_late {
+                return Ok(DealerStep::WaitingOnPlayers);
+            }
+            let shoe = sealed_shoe(&commit.entry.merkle_root)?;
+            publish(
+                round,
+                EntryTypes::Deal(Deal {
+                    round,
+                    open: open.hash.clone(),
+                    reveals: show.entry.reveals,
+                    show: Some(show.hash),
+                    decisions: decisions.into_iter().map(|d| d.hash).collect(),
+                    cards: shoe.cards,
+                    salt: shoe.salt,
+                }),
+            )?;
+            return Ok(DealerStep::Settled);
+        }
+        // Published, but this conductor cannot see it by its links yet.
+        let shown = my_entries::<Show>(UnitEntryTypes::Show)?;
+        if shown.iter().any(|(_, s)| s.open == open.hash) {
+            return Ok(DealerStep::WaitingOnPlayers);
+        }
+    }
+
     let seeds = t.seeds();
     let too_late = seed_deadline(&t.seats, open.at)
         .as_micros()
@@ -355,17 +458,58 @@ pub fn dealer_advance(round: u32) -> ExternResult<DealerStep> {
         return Ok(DealerStep::WaitingOnPlayers);
     }
     let shoe = sealed_shoe(&commit.entry.merkle_root)?;
+    if t.seats.game.own_cards() > 0 {
+        let hands = hands_to_show(&t, open, &seeds, &shoe);
+        publish(
+            round,
+            EntryTypes::Show(Show {
+                round,
+                open: open.hash.clone(),
+                reveals: seeds.into_iter().map(|r| r.hash).collect(),
+                hands,
+            }),
+        )?;
+        return Ok(DealerStep::Shown);
+    }
     publish(
         round,
         EntryTypes::Deal(Deal {
             round,
             open: open.hash.clone(),
             reveals: seeds.into_iter().map(|r| r.hash).collect(),
+            show: None,
+            decisions: Vec::new(),
             cards: shoe.cards,
             salt: shoe.salt,
         }),
     )?;
     Ok(DealerStep::Settled)
+}
+
+/// The cards of everyone who opened their seed, with proof they are the right ones.
+fn hands_to_show(
+    t: &Table,
+    open: &Found<RoundOpen>,
+    seeds: &[Found<SeedReveal>],
+    shoe: &SealedShoe,
+) -> Vec<Vec<Shown>> {
+    let values: Vec<_> = seeds.iter().map(|s| s.entry.seed).collect();
+    let root = shoe_root(&shoe.cards, &shoe.salt);
+    let order = deal_order(&root, &joint_seed(&values));
+    let layers = build_layers(&shoe.cards, &shoe.salt);
+    seeds
+        .iter()
+        .filter_map(|s| open.entry.bets.iter().position(|b| *b == s.entry.bet))
+        .map(|seat| {
+            hand_positions(t.seats.game, &order, seat)
+                .into_iter()
+                .map(|at| Shown {
+                    card: shoe.cards[at as usize],
+                    proof: card_proof(&layers, &shoe.salt, at),
+                })
+                .collect()
+        })
+        .collect()
 }
 
 // ----------------------------------------------------------------- players
@@ -396,11 +540,12 @@ pub fn place_bet(input: PlaceBetInput) -> ExternResult<ActionHash> {
     }
     // Advisory only: nothing enforces a balance until there is a shared ledger.
     let balance = get_history(())?.balance;
-    let amount = total(&stakes);
-    if i64::from(amount) > balance {
-        return Err(guest_err(format!(
-            "bet {amount} exceeds your {balance} credits"
-        )));
+    let amount = needed(t.seats.game, &stakes);
+    if amount > balance {
+        return Err(guest_err(match amount - i64::from(total(&stakes)) {
+            0 => format!("bet {amount} exceeds your {balance} credits"),
+            _ => format!("playing on would take {amount}, which exceeds your {balance} credits"),
+        }));
     }
     let seed = seed32()?;
     create_entry(EntryTypes::SecretSeed(SecretSeed { round, seed }))?;
@@ -411,6 +556,42 @@ pub fn place_bet(input: PlaceBetInput) -> ExternResult<ActionHash> {
             stakes,
             seed_hash: seed_hash(&seed),
             commit: commit.hash.clone(),
+        }),
+    )
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct DecideInput {
+    pub round: u32,
+    pub play: bool,
+}
+
+/// Poker: play the hand, staking the ante again, or fold it.
+#[hdk_extern]
+pub fn decide(DecideInput { round, play }: DecideInput) -> ExternResult<ActionHash> {
+    let t = Table::load(round)?;
+    let me = me()?;
+    if !matches!(t.judge()?, Judgement::Open) {
+        return Err(guest_err("this round is already over"));
+    }
+    let show = t.show()?.ok_or_else(|| guest_err("no cards have been shown yet"))?;
+    let decided = my_entries::<Decision>(UnitEntryTypes::Decision)?;
+    if decided.iter().any(|(_, d)| d.show == show.hash) {
+        return Err(guest_err("you already decided"));
+    }
+    let hands = t.hands()?.map_or(Vec::new(), |h| h.list);
+    if !hands.iter().any(|h| h.player == me) {
+        return Err(guest_err("you have no hand in this round"));
+    }
+    if sys_time()? > decision_deadline(&t.seats, show.at) {
+        return Err(guest_err("the time to decide has run out"));
+    }
+    publish(
+        round,
+        EntryTypes::Decision(Decision {
+            round,
+            show: show.hash,
+            play,
         }),
     )
 }
@@ -479,6 +660,8 @@ pub enum Phase {
     Betting,
     /// Betting has closed; seeds are being opened.
     Shuffling,
+    /// Poker: the players have their cards and are playing or folding.
+    Deciding,
     Settled,
     /// Our records contradict the dealer's. Nothing moves a balance.
     Disputed,
@@ -490,6 +673,11 @@ pub struct SeatView {
     /// Everything staked, and on what.
     pub bet: Option<u32>,
     pub stakes: Vec<Stake>,
+    /// Poker: this player's cards, what they make, and whether they were played.
+    /// `played` is absent while the player is deciding.
+    pub cards: Option<[Card; 3]>,
+    pub hand: Option<poker::Category>,
+    pub played: Option<bool>,
     pub outcome: Option<Outcome>,
     pub delta: Option<i64>,
 }
@@ -502,10 +690,12 @@ pub struct RoundView {
     /// Index into `seats`, if the caller is a player.
     pub my_seat: Option<u8>,
     pub seats: Vec<SeatView>,
-    /// The cards or the pocket, once the round is settled. Absent if the dealer defaulted.
+    /// The cards, the pocket or the dice, once the round is settled. Absent if the dealer defaulted.
     pub coup: Option<Coup>,
     /// When the dealer closes betting, in ms since epoch, once a bet is in.
     pub betting_closes: Option<i64>,
+    /// Poker: when undecided hands are played by the book.
+    pub decide_by: Option<i64>,
     /// When the dealer defaults, if the round is waiting on it.
     pub dealer_deadline: Option<i64>,
     /// The caller may collect now: the dealer ran out of time.
@@ -535,6 +725,7 @@ pub fn get_round(round: u32) -> ExternResult<RoundView> {
                 .min(),
             Some(_) => None,
         },
+        decide_by: None,
         dealer_deadline: None,
         can_claim: false,
     };
@@ -548,10 +739,14 @@ pub fn get_round(round: u32) -> ExternResult<RoundView> {
             player: p.clone(),
             bet: bet.map(|b| total(&b.entry.stakes)),
             stakes: bet.map_or(Vec::new(), |b| b.entry.stakes.clone()),
+            cards: None,
+            hand: None,
+            played: None,
             outcome: None,
             delta: None,
         });
     }
+    let hands = t.hands()?;
 
     match t.judge()? {
         Judgement::Disputed => v.phase = Phase::Disputed,
@@ -572,6 +767,22 @@ pub fn get_round(round: u32) -> ExternResult<RoundView> {
         }
         Judgement::Open => {}
     }
+    if let Some(hands) = hands {
+        if v.phase == Phase::Shuffling && hands.list.iter().any(|h| h.decision.is_none()) {
+            v.phase = Phase::Deciding;
+            v.decide_by = Some(decision_deadline(&t.seats, hands.at).as_millis());
+        }
+        for h in hands.list {
+            if let Some(seat) = v.seats.iter_mut().find(|s| s.player == h.player) {
+                seat.cards = Some(h.cards);
+                seat.hand = Some(h.value().0);
+                seat.played = match v.phase {
+                    Phase::Settled => Some(h.played()),
+                    _ => h.decision,
+                };
+            }
+        }
+    }
     Ok(v)
 }
 
@@ -586,7 +797,8 @@ pub struct RoundSummary {
     pub bet: Option<u32>,
     pub stakes: Vec<Stake>,
     pub outcome: Option<Outcome>,
-    /// What came up, unless the dealer defaulted.
+    /// What came up, unless the dealer defaulted. Always absent at poker, where
+    /// each player comes to something else.
     pub winner: Option<Side>,
     /// Signed for the caller; a dealer's is the sum over the whole table.
     pub delta: Option<i64>,
@@ -639,7 +851,7 @@ pub fn get_history(_: ()) -> ExternResult<History> {
             at,
         };
         if let Judgement::Settled(coup, results) = judged {
-            summary.winner = coup.map(|c| c.winner());
+            summary.winner = coup.and_then(|c| c.winner());
             if i_deal {
                 summary.delta = Some(-results.iter().map(|r| r.result.delta).sum::<i64>());
             } else if let Some(r) = results.iter().find(|r| r.bet.player == me) {
