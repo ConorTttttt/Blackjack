@@ -67,7 +67,11 @@ Every rule is checked on **both** DHT ops an entry travels as (`StoreEntry` and
 `StoreRecord`); `must_get_valid_record` relies on the second. References are
 decoded by declared entry type, never by shape. Entries and links are
 append-only, and a link must be the entry author's own, in the entry's own place.
-Where an author publishes duplicates, the first on their own chain stands.
+
+An entry counts once it is linked, and an author's links are dated in the order of
+their chain. Where an author publishes duplicates, the first one linked stands, and
+an entry linked more than five seconds after it was written was held back and does
+not count. So nobody can keep a spare and bring it out once the result is known.
 
 ### Fair shuffle
 
@@ -97,10 +101,13 @@ lanes no choice touches another hand, so everybody also plays at once.
 
 `validate` sees only what an entry cites. Readers catch omissions against the
 records they hold (`judge`), reject entries dated ahead of their own clock, and
-report a contradiction as **disputed**: nothing settles. That leaves:
+report a contradiction as **disputed**: nothing settles. A claim against the dealer
+that leaves something out, or cites something never published, is ignored; so is
+one in a round that a player flooded with entries. That leaves:
 
-- Holochain has no shared clock, so a cheat who backdates an entry can still turn
-  a loss into a dispute. Closing that needs witnesses.
+- Holochain has no shared clock, so a cheat whose modified conductor backdates both
+  an entry and its link can still turn a loss into a dispute, or make another seat
+  look as if it never answered in time. Closing that needs witnesses.
 - A dealer and a player working together can learn the outcome before that
   player opens their seed, and withhold it to get one redraw, at the cost of a
   publicly forfeited stake.
@@ -243,7 +250,7 @@ cargo test -p blackjack-core -p coup-core
 - [x] rules, commitment, joint shuffle and lanes (`crates/blackjack-core`)
 - [x] lobby, private codes, tables of one dealer and up to five players
 - [x] timeouts and dealer default (`tests/tests/forfeits.rs`)
-- [x] cheating scenarios (`tests/tests/cheating.rs`), driven by the test-only
+- [x] cheating scenarios (`tests/tests/cheating.rs`, `publishing.rs`), driven by the test-only
       `tests/cheat_zome`, which is never bundled in the happ
 - [x] Dragon Tiger, Baccarat, Andar Bahar, Roulette, Sic Bo and Three Card Poker,
       covered in `tests/coup`

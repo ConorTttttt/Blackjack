@@ -9,6 +9,7 @@ use coup_integrity::*;
 use crate::{app_entry, fetch_app_entry, guest_err};
 
 const MAX_LISTED: usize = 50;
+const MAX_OFFERS_EACH: usize = 3;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct OfferView {
@@ -29,16 +30,42 @@ pub struct TableSpec {
     pub properties: TableProps,
 }
 
-fn linked(base: AnyLinkableHash, kind: LinkTypes) -> ExternResult<Vec<Record>> {
-    let mut links = get_links(LinkQuery::try_new(base, kind)?, GetStrategy::Network)?;
-    links.sort_by_key(|l| std::cmp::Reverse(l.timestamp));
+/// The records behind each author's `per_author` links, in the order given. One
+/// agent repeating itself must not crowd out the rest.
+fn records(links: Vec<Link>, per_author: usize) -> ExternResult<Vec<Record>> {
+    let mut authors: Vec<AgentPubKey> = Vec::new();
     let mut out = Vec::new();
-    for l in links.into_iter().take(MAX_LISTED) {
+    for l in links {
+        if authors.iter().filter(|a| **a == l.author).count() >= per_author {
+            continue;
+        }
+        authors.push(l.author);
         if let Some(ah) = l.target.into_action_hash() {
             out.extend(get(ah, GetOptions::network())?);
         }
+        if authors.len() == MAX_LISTED {
+            break;
+        }
     }
     Ok(out)
+}
+
+/// The latest offers.
+fn offers() -> ExternResult<Vec<Record>> {
+    let query = LinkQuery::try_new(lobby_anchor()?, LinkTypes::LobbyToOffer)?;
+    let mut links = get_links(query, GetStrategy::Network)?;
+    links.sort_by_key(|l| std::cmp::Reverse(l.timestamp));
+    records(links, MAX_OFFERS_EACH)
+}
+
+/// What each agent first answered to an offer: its author by opening the table,
+/// anyone else by accepting.
+fn replies(offer: &ActionHash) -> ExternResult<Vec<Record>> {
+    let query = LinkQuery::try_new(offer.clone(), LinkTypes::OfferToReply)?;
+    let mut links = get_links(query, GetStrategy::Network)?;
+    let host = author_of(offer)?;
+    links.sort_by_key(|l| (l.author != host, l.timestamp));
+    records(links, 1)
 }
 
 fn author_of(hash: &ActionHash) -> ExternResult<AgentPubKey> {
@@ -63,7 +90,7 @@ pub fn open_offers(max_age_secs: u32) -> ExternResult<Vec<OfferView>> {
     let me = agent_info()?.agent_initial_pubkey;
     let oldest = sys_time()?.as_seconds_and_nanos().0 - i64::from(max_age_secs);
     let mut out = Vec::new();
-    for r in linked(lobby_anchor()?, LinkTypes::LobbyToOffer)? {
+    for r in offers()? {
         let Some(offer) = app_entry::<Offer>(&r) else {
             continue;
         };
@@ -102,11 +129,10 @@ pub fn table_for_offer(offer: ActionHash) -> ExternResult<Option<TableSpec>> {
 }
 
 fn table_for(offer: &ActionHash) -> ExternResult<Option<TableSpec>> {
-    // If the offerer somehow published two matches, the first on their chain wins.
-    let first = linked(offer.clone().into(), LinkTypes::OfferToReply)?
+    // If the offerer somehow published two matches, the first one stands.
+    let first = replies(offer)?
         .into_iter()
-        .filter_map(|r| app_entry::<Match>(&r).map(|m| (r, m)))
-        .min_by_key(|(r, _)| r.action().action_seq());
+        .find_map(|r| app_entry::<Match>(&r).map(|m| (r, m)));
     let Some((record, m)) = first else {
         return Ok(None);
     };
@@ -129,21 +155,11 @@ fn table_for(offer: &ActionHash) -> ExternResult<Option<TableSpec>> {
 
 /// Everyone's first accept of an offer, earliest first.
 fn accepts(offer: &ActionHash) -> ExternResult<Vec<ActionHash>> {
-    let mut found: Vec<Record> = linked(offer.clone().into(), LinkTypes::OfferToReply)?
+    Ok(replies(offer)?
         .into_iter()
         .filter(|r| app_entry::<Accept>(r).is_some())
-        .collect();
-    found.sort_by_key(|r| (r.action().timestamp(), r.action_address().clone()));
-    let mut authors: Vec<AgentPubKey> = Vec::new();
-    found.retain(|r| {
-        let who = r.action().author();
-        let new = !authors.contains(who);
-        if new {
-            authors.push(who.clone());
-        }
-        new
-    });
-    Ok(found.iter().map(|r| r.action_address().clone()).collect())
+        .map(|r| r.action_address().clone())
+        .collect())
 }
 
 /// How many players are waiting on an offer.
