@@ -99,7 +99,8 @@ impl Table {
     pub async fn lobby(dna: &str, agents: usize) -> Self {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dna);
         let dna = SweetDnaFile::from_bundle(&path).await.unwrap();
-        let mut conductors = SweetConductorBatch::from_standard_config(agents).await;
+        // A relay and bootstrap of our own, so the tests need no internet.
+        let mut conductors = SweetConductorBatch::from_standard_config_rendezvous(agents).await;
         // Install under an explicit role name so `create_clone_cell` can target
         // it (a bare DnaFile's role name is its DNA hash, not "table").
         let role = ("table".to_string(), dna);

@@ -113,6 +113,18 @@ to do, and says what it was. It is idempotent, so a bot loops it until it return
 `WaitingOnPlayers` or `Idle`, then polls. `player_advance(round)` is the player's
 counterpart: it opens the seed when betting closes.
 
+### Nudges and presence
+
+`live.rs` in each coordinator does two things, neither of which a round depends on:
+
+- After each commit at a table, `post_commit` sends the other seats a `changed`
+  signal. It carries no data: whoever gets it looks sooner. Signals can be lost or
+  outrun the entry they are about, so clients keep polling too.
+- `dealer_online` pings the dealer. It answers no only after the call times out.
+
+They are in the coordinators, so the DNA hashes are unaffected. An older version at
+the same table sends no nudges, and counts as online.
+
 ## Dragon Tiger and Baccarat
 
 You back one of two hands, or a tie, and the cards decide. Nobody chooses

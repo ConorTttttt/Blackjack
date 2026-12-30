@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DealerAway from "./DealerAway.svelte";
   import Hand from "./Hand.svelte";
   import type { Table } from "../lib/client.svelte";
   import { shortHash } from "../lib/hash";
@@ -192,6 +193,7 @@
     </p>
   {/if}
 
+  <DealerAway {table} />
   {#if table.pending}
     <p class="note pending">{table.pending}</p>
   {/if}

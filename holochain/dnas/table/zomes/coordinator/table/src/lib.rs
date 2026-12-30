@@ -12,6 +12,7 @@ use blackjack_core::{
 };
 use table_integrity::*;
 
+mod live;
 mod lobby;
 
 // ------------------------------------------------------------------ records

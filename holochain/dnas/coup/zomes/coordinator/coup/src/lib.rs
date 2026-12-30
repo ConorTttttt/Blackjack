@@ -10,6 +10,7 @@ use blackjack_core::{seed_hash, shoe_root, shuffle_with_seed};
 use coup_core::{Coup, Game, Outcome, Side};
 use coup_integrity::*;
 
+mod live;
 mod lobby;
 
 // ------------------------------------------------------------------ records
