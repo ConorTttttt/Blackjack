@@ -233,10 +233,12 @@
     .hands {
       flex-wrap: nowrap;
       gap: 0;
-      zoom: 0.72;
+      zoom: 0.66;
     }
     .spot {
       min-width: 0;
+      /* two hands of three cards, side by side */
+      --overlap: 2.4rem;
       padding: 0.3rem;
     }
     .spots:not(.two) {
