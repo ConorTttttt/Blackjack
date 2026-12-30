@@ -1,6 +1,6 @@
 //! Honest tables, from the lobby to a settled round.
 
-use coup_core::{settle, Game, Side};
+use coup_core::{settle, total, Coup, Game, Side, Stake};
 use coup_integrity::{Offer, TableProps};
 use std::time::Duration;
 
@@ -10,17 +10,17 @@ mod common;
 use common::*;
 
 /// Everybody agrees on a finished round, and it is what the cards say.
-async fn check_settled(t: &Table, game: Game, sides: &[Side]) {
+async fn check_settled(t: &Table, game: Game, bets: &[Vec<Stake>]) {
     let house = t.view(DEALER).await;
     assert_eq!((house.phase.as_str(), house.game), ("settled", game));
     let coup = house.coup.as_ref().expect("the cards");
     let mut players_won = 0;
-    for (i, side) in sides.iter().enumerate() {
+    for (i, stakes) in bets.iter().enumerate() {
         let seen = t.view(i + 1).await;
         assert_eq!((&seen.coup, &seen.seats), (&house.coup, &house.seats));
-        let expect = settle(game, coup, *side, BET);
+        let expect = settle(game, coup.winner(), stakes);
         let seat = &house.seats[i];
-        assert_eq!(seat.side, Some(*side));
+        assert_eq!((seat.bet, &seat.stakes), (Some(total(stakes)), stakes));
         assert_eq!((seat.outcome, seat.delta), (Some(expect.outcome), Some(expect.delta)));
         players_won += expect.delta;
         let h: History = t.call(i + 1, "get_history", ()).await.unwrap();
@@ -72,7 +72,7 @@ async fn two_players_meet_in_the_lobby_and_play_baccarat() {
     assert_eq!(t.drive_dealer().await, DealerStep::WaitingOnPlayers);
     t.open_seed(2).await;
     t.drive_dealer().await;
-    check_settled(&t, game, &sides).await;
+    check_settled(&t, game, &sides.map(|s| vec![on(s)])).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -80,18 +80,60 @@ async fn a_round_of_dragon_tiger() {
     let t = Table::seated(HONEST_DNA, Game::DragonTiger, 2, 600).await;
     let sides = [Side::Dragon, Side::Tie];
     t.drive_dealer().await;
-    let wrong = PlaceBetInput { round: ROUND, amount: BET, side: Side::Banker };
+    let wrong = PlaceBetInput { round: ROUND, stakes: vec![on(Side::Banker)] };
     refused(t.call::<_, ActionHash>(1, "place_bet", wrong).await, "no such bet");
     t.bets_in(&sides).await;
-    let late = PlaceBetInput { round: ROUND, amount: BET, side: Side::Tie };
+    let late = PlaceBetInput { round: ROUND, stakes: vec![on(Side::Tie)] };
     refused(t.call::<_, ActionHash>(1, "place_bet", late).await, "betting has closed");
     t.open_seed(1).await;
     t.open_seed(2).await;
     t.drive_dealer().await;
-    let coup = t.view(1).await.coup.unwrap();
-    assert_eq!((coup.first.len(), coup.second.len()), (1, 1));
-    check_settled(&t, Game::DragonTiger, &sides).await;
+    let Some(Coup::Hands(hands)) = t.view(1).await.coup else {
+        panic!("no cards");
+    };
+    assert_eq!((hands.first.len(), hands.second.len()), (1, 1));
+    check_settled(&t, Game::DragonTiger, &sides.map(|s| vec![on(s)])).await;
     assert_eq!(t.drive_dealer().await, DealerStep::Idle);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_round_of_andar_bahar() {
+    let t = Table::seated(HONEST_DNA, Game::AndarBahar, 2, 600).await;
+    let sides = [Side::Andar, Side::Bahar];
+    t.bets_in(&sides).await;
+    t.open_seed(1).await;
+    t.open_seed(2).await;
+    t.drive_dealer().await;
+    let Some(Coup::Hands(hands)) = t.view(1).await.coup else {
+        panic!("no cards");
+    };
+    let last = if hands.winner == Side::Andar { hands.first.last() } else { hands.second.last() };
+    assert_eq!(last.unwrap().rank, hands.joker.unwrap().rank);
+    check_settled(&t, Game::AndarBahar, &sides.map(|s| vec![on(s)])).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spin_of_roulette_with_chips_all_over_the_table() {
+    let t = Table::seated(HONEST_DNA, Game::Roulette, 2, 600).await;
+    let bets = [
+        vec![on(Side::Red), on(Side::Dozen(2)), Stake { on: Side::Straight(17), amount: 5 }],
+        vec![on(Side::Black), on(Side::Column(3)), Stake { on: Side::Straight(0), amount: 5 }],
+    ];
+    t.drive_dealer().await;
+    let place = |stakes| t.call::<_, ActionHash>(1, "place_bet", PlaceBetInput { round: ROUND, stakes });
+    refused(place(vec![on(Side::Straight(37))]).await, "no such bet");
+    // The balance has to cover everything on the table together.
+    let too_much = [Side::Red, Side::Odd].map(|on| Stake { on, amount: 600 });
+    refused(place(too_much.to_vec()).await, "exceeds your 1000 credits");
+    for (i, stakes) in bets.iter().enumerate() {
+        t.stake(i + 1, stakes.clone()).await;
+    }
+    t.drive_dealer().await;
+    t.open_seed(1).await;
+    t.open_seed(2).await;
+    t.drive_dealer().await;
+    assert!(matches!(t.view(1).await.coup, Some(Coup::Pocket(0..=36))));
+    check_settled(&t, Game::Roulette, &bets).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,5 +1,5 @@
-//! Coordinator zome for the coup DNA (Dragon Tiger and Baccarat): the mechanical
-//! duties of each seat, and one answer to "what is the state of this round?".
+//! Coordinator zome for the coup DNA (Dragon Tiger, Baccarat, Andar Bahar and
+//! Roulette): the mechanical duties of each seat, and one answer to "what is the state of this round?".
 //!
 //! The dealer's app loops `dealer_advance`, a player's loops `player_advance`,
 //! and people only bet.
@@ -7,7 +7,7 @@
 use hdk::prelude::*;
 
 use blackjack_core::{seed_hash, shoe_root, shuffle_with_seed};
-use coup_core::{Coup, Game, Outcome, Side};
+use coup_core::{check_stakes, total, Coup, Game, Outcome, Side, Stake};
 use coup_integrity::*;
 
 mod live;
@@ -373,14 +373,14 @@ pub fn dealer_advance(round: u32) -> ExternResult<DealerStep> {
 #[derive(Serialize, Deserialize, Debug)]
 pub struct PlaceBetInput {
     pub round: u32,
-    pub amount: u32,
-    pub side: Side,
+    pub stakes: Vec<Stake>,
 }
 
 #[hdk_extern]
 pub fn place_bet(input: PlaceBetInput) -> ExternResult<ActionHash> {
-    let PlaceBetInput { round, amount, side } = input;
+    let PlaceBetInput { round, stakes } = input;
     let t = Table::load(round)?;
+    check_stakes(t.seats.game, &stakes).map_err(guest_err)?;
     let commit = t
         .commit
         .as_ref()
@@ -396,6 +396,7 @@ pub fn place_bet(input: PlaceBetInput) -> ExternResult<ActionHash> {
     }
     // Advisory only: nothing enforces a balance until there is a shared ledger.
     let balance = get_history(())?.balance;
+    let amount = total(&stakes);
     if i64::from(amount) > balance {
         return Err(guest_err(format!(
             "bet {amount} exceeds your {balance} credits"
@@ -407,8 +408,7 @@ pub fn place_bet(input: PlaceBetInput) -> ExternResult<ActionHash> {
         round,
         EntryTypes::Bet(Bet {
             round,
-            amount,
-            side,
+            stakes,
             seed_hash: seed_hash(&seed),
             commit: commit.hash.clone(),
         }),
@@ -487,8 +487,9 @@ pub enum Phase {
 #[derive(Serialize, Deserialize, Debug)]
 pub struct SeatView {
     pub player: AgentPubKey,
+    /// Everything staked, and on what.
     pub bet: Option<u32>,
-    pub side: Option<Side>,
+    pub stakes: Vec<Stake>,
     pub outcome: Option<Outcome>,
     pub delta: Option<i64>,
 }
@@ -501,7 +502,7 @@ pub struct RoundView {
     /// Index into `seats`, if the caller is a player.
     pub my_seat: Option<u8>,
     pub seats: Vec<SeatView>,
-    /// The cards, once the round is settled. Absent if the dealer defaulted.
+    /// The cards or the pocket, once the round is settled. Absent if the dealer defaulted.
     pub coup: Option<Coup>,
     /// When the dealer closes betting, in ms since epoch, once a bet is in.
     pub betting_closes: Option<i64>,
@@ -545,8 +546,8 @@ pub fn get_round(round: u32) -> ExternResult<RoundView> {
             .filter(|b| t.open.as_ref().map_or(true, |o| o.entry.bets.contains(&b.hash)));
         v.seats.push(SeatView {
             player: p.clone(),
-            bet: bet.map(|b| b.entry.amount),
-            side: bet.map(|b| b.entry.side),
+            bet: bet.map(|b| total(&b.entry.stakes)),
+            stakes: bet.map_or(Vec::new(), |b| b.entry.stakes.clone()),
             outcome: None,
             delta: None,
         });
@@ -581,10 +582,11 @@ const STARTING_CHIPS: i64 = 1000;
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct RoundSummary {
     pub round: u32,
+    /// Everything staked, and on what.
     pub bet: Option<u32>,
-    pub side: Option<Side>,
+    pub stakes: Vec<Stake>,
     pub outcome: Option<Outcome>,
-    /// Which hand won, unless the dealer defaulted.
+    /// What came up, unless the dealer defaulted.
     pub winner: Option<Side>,
     /// Signed for the caller; a dealer's is the sum over the whole table.
     pub delta: Option<i64>,
@@ -627,8 +629,8 @@ pub fn get_history(_: ()) -> ExternResult<History> {
         let judged = Table::load(round)?.judge()?;
         let mut summary = RoundSummary {
             round,
-            bet: bet.as_ref().map(|b| b.amount),
-            side: bet.as_ref().map(|b| b.side),
+            bet: bet.as_ref().map(|b| total(&b.stakes)),
+            stakes: bet.map_or(Vec::new(), |b| b.stakes),
             outcome: None,
             winner: None,
             delta: None,
@@ -637,7 +639,7 @@ pub fn get_history(_: ()) -> ExternResult<History> {
             at,
         };
         if let Judgement::Settled(coup, results) = judged {
-            summary.winner = coup.map(|c| c.winner);
+            summary.winner = coup.map(|c| c.winner());
             if i_deal {
                 summary.delta = Some(-results.iter().map(|r| r.result.delta).sum::<i64>());
             } else if let Some(r) = results.iter().find(|r| r.bet.player == me) {

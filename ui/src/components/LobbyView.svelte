@@ -1,5 +1,6 @@
 <script lang="ts">
   import PlayingCard from "./PlayingCard.svelte";
+  import Wheel from "./Wheel.svelte";
   import { GAMES } from "../lib/matchmaking.mjs";
   import type { Table } from "../lib/client.svelte";
   import type { Card, GameId } from "../lib/types";
@@ -11,7 +12,7 @@
   }: { table: Table; onNew: () => void; onBecomeHouse: () => void } = $props();
 
   // Suits are clubs, diamonds, hearts, spades; ranks count from the ace at 0.
-  const tiles: { game: GameId; line: string; cards: [Card, Card] }[] = [
+  const tiles: { game: GameId; line: string; cards?: [Card, Card] }[] = [
     {
       game: "blackjack",
       line: "Get closer to 21 than the dealer",
@@ -27,6 +28,12 @@
       line: "Back the hand closest to 9",
       cards: [{ rank: 8, suit: 2 }, { rank: 11, suit: 3 }],
     },
+    {
+      game: "andar_bahar",
+      line: "Which side matches the joker first?",
+      cards: [{ rank: 9, suit: 0 }, { rank: 9, suit: 2 }],
+    },
+    { game: "roulette", line: "One ball, 37 pockets, bets all over" },
   ];
 
   function choose(game: GameId) {
@@ -58,8 +65,12 @@
       {#each tiles as t (t.game)}
         <button class="tile" type="button" data-felt={t.game} onclick={() => choose(t.game)}>
           <span class="fan" aria-hidden="true">
-            <PlayingCard card={t.cards[0]} rot={-8} />
-            <PlayingCard card={t.cards[1]} rot={8} />
+            {#if t.cards}
+              <PlayingCard card={t.cards[0]} rot={-8} />
+              <PlayingCard card={t.cards[1]} rot={8} />
+            {:else}
+              <Wheel size="7.9rem" />
+            {/if}
           </span>
           <strong>{GAMES[t.game].name}</strong>
           <span class="line">{t.line}</span>
@@ -80,13 +91,15 @@
     line-height: 1.1;
   }
   .tiles {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
     gap: 1.2rem;
     width: 100%;
     margin: 1.4rem 0;
   }
   .tile {
+    flex: 0 1 21rem;
     display: flex;
     flex-direction: column;
     align-items: center;

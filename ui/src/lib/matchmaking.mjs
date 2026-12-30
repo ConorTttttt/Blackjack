@@ -19,6 +19,8 @@ export const GAMES = {
   blackjack: { name: "Blackjack", role: "table", code: "" },
   dragon_tiger: { name: "Dragon Tiger", role: "coup", code: "D" },
   baccarat: { name: "Baccarat", role: "coup", code: "B" },
+  andar_bahar: { name: "Andar Bahar", role: "coup", code: "A" },
+  roulette: { name: "Roulette", role: "coup", code: "R" },
 };
 export const CODE_LENGTH = 12;
 

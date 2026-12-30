@@ -1,6 +1,8 @@
 /* Wire types mirroring the `table` (Blackjack) and `coup` coordinator zomes. */
 
-export type GameId = "blackjack" | "dragon_tiger" | "baccarat";
+/** The games with nothing to decide after the bet. */
+export type CoupGameId = "dragon_tiger" | "baccarat" | "andar_bahar" | "roulette";
+export type GameId = "blackjack" | CoupGameId;
 
 export type Card = { rank: number; suit: number };
 
@@ -59,9 +61,25 @@ export type RoundView = {
   can_claim: boolean;
 };
 
-// ---- Dragon Tiger and Baccarat
+// ---- Dragon Tiger, Baccarat, Andar Bahar and Roulette
 
-export type Side = "dragon" | "tiger" | "player" | "banker" | "tie";
+export type NamedSide =
+  | "dragon"
+  | "tiger"
+  | "player"
+  | "banker"
+  | "tie"
+  | "andar"
+  | "bahar"
+  | "red"
+  | "black"
+  | "even"
+  | "odd"
+  | "low"
+  | "high";
+/** What a stake is on: a named spot, or a numbered one. */
+export type Side = NamedSide | { straight: number } | { dozen: number } | { column: number };
+export type Stake = { on: Side; amount: number };
 
 export type CoupOutcome =
   | "win"
@@ -71,28 +89,35 @@ export type CoupOutcome =
   | "dealer_forfeit"
   | "player_forfeit";
 
+/** Two hands dealt against each other. */
+export type Hands = {
+  /** Andar Bahar: the card both piles are trying to match */
+  joker: Card | null;
+  first: Card[];
+  second: Card[];
+  /** in Andar Bahar, how many cards each took */
+  first_total: number;
+  second_total: number;
+  winner: Side;
+};
+
 export type CoupSeatView = {
   player: Uint8Array;
+  /** everything staked, and on what */
   bet: number | null;
-  side: Side | null;
+  stakes: Stake[];
   outcome: CoupOutcome | null;
   delta: number | null;
 };
 
 export type CoupView = {
-  game: "dragon_tiger" | "baccarat";
+  game: CoupGameId;
   phase: Exclude<Phase, "playing">;
   i_am_dealer: boolean;
   my_seat: number | null;
   seats: CoupSeatView[];
   /** absent until settled, and if the dealer defaulted */
-  coup: {
-    first: Card[];
-    second: Card[];
-    first_total: number;
-    second_total: number;
-    winner: Side;
-  } | null;
+  coup: { hands: Hands; pocket?: undefined } | { pocket: number; hands?: undefined } | null;
   betting_closes: number | null;
   dealer_deadline: number | null;
   can_claim: boolean;
@@ -102,8 +127,8 @@ export type RoundSummary = {
   round: number;
   bet: number | null;
   outcome: Outcome | CoupOutcome | null;
-  /** Dragon Tiger and Baccarat only */
-  side?: Side | null;
+  /** not for Blackjack */
+  stakes?: Stake[];
   winner?: Side | null;
   delta: number | null;
   settled: boolean;
@@ -159,22 +184,75 @@ export const OUTCOME_TEXT: Record<Outcome, string> = {
 export const COUP_OUTCOME_TEXT: Record<CoupOutcome, string> = {
   win: "Win",
   lose: "Lose",
-  push: "Push",
+  push: "Even",
   half_lost: "Tie: half back",
   dealer_forfeit: "Dealer quit: paid",
   player_forfeit: "Went quiet: lost",
 };
 
-export const SIDE_TEXT: Record<Side, string> = {
+const SIDE_TEXT: Record<NamedSide, string> = {
   dragon: "Dragon",
   tiger: "Tiger",
   player: "Player",
   banker: "Banker",
   tie: "Tie",
+  andar: "Andar",
+  bahar: "Bahar",
+  red: "Red",
+  black: "Black",
+  even: "Even",
+  odd: "Odd",
+  low: "1 to 18",
+  high: "19 to 36",
 };
+const ORDINAL = ["", "1st", "2nd", "3rd"];
+
+export function sideText(side: Side): string {
+  if (typeof side === "string") return SIDE_TEXT[side];
+  if ("straight" in side) return String(side.straight);
+  return "dozen" in side ? `${ORDINAL[side.dozen]} dozen` : `${ORDINAL[side.column]} column`;
+}
+
+export const sameSide = (a: Side, b: Side) => sideText(a) === sideText(b);
+
+const REDS = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
+export const pocketColor = (n: number) => (n === 0 ? "green" : REDS.has(n) ? "red" : "black");
+
+/** What came up, in words. */
+export function winnerText(side: Side): string {
+  return typeof side === "object" && "straight" in side
+    ? `${side.straight} ${pocketColor(side.straight)}`
+    : sideText(side);
+}
+
+/** Whether a stake wins when the ball lands on `n`; mirrors `covers` in `coup-core`. */
+export function covers(side: Side, n: number): boolean {
+  if (typeof side === "object" && "straight" in side) return side.straight === n;
+  if (n === 0) return false;
+  if (typeof side === "object") {
+    return "dozen" in side ? Math.ceil(n / 12) === side.dozen : ((n - 1) % 3) + 1 === side.column;
+  }
+  switch (side) {
+    case "red":
+    case "black":
+      return pocketColor(n) === side;
+    case "even":
+      return n % 2 === 0;
+    case "odd":
+      return n % 2 === 1;
+    case "low":
+      return n <= 18;
+    case "high":
+      return n > 18;
+    default:
+      return false;
+  }
+}
 
 /** What a win pays on top of the stake; mirrors `winnings` in `coup-core`. */
 export function winnings(side: Side, bet: number): number {
+  if (typeof side === "object") return bet * ("straight" in side ? 35 : 2);
   if (side === "tie") return bet * 8;
-  return side === "banker" ? Math.floor((bet * 95) / 100) : bet;
+  if (side === "banker") return Math.floor((bet * 95) / 100);
+  return side === "andar" ? Math.floor((bet * 90) / 100) : bet;
 }

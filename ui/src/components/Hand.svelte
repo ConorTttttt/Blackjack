@@ -11,11 +11,17 @@
     small = false,
     /** for games that do not count as Blackjack does */
     total = undefined,
-  }: { cards?: Card[]; label: string; holeDown?: boolean; small?: boolean; total?: number | null } = $props();
+    /** a long pile, squeezed into a fixed width and counted instead of scored */
+    pile = false,
+    /** no score at all */
+    plain = false,
+  }: { cards?: Card[]; label: string; holeDown?: boolean; small?: boolean; total?: number | null; pile?: boolean; plain?: boolean } = $props();
 
   let v = $derived(total === undefined ? handTotal(cards) : { total: total ?? 0, soft: false, bust: false });
   let score = $derived(
-    cards.length === 0 || total === null
+    pile
+      ? `${cards.length} ${cards.length === 1 ? "card" : "cards"}`
+      : cards.length === 0 || total === null
       ? "—"
       : v.bust
         ? `${v.total} · BUST`
@@ -26,15 +32,20 @@
 
   // gentle fan; the count includes the hole-down card
   let n = $derived(cards.length + (holeDown ? 1 : 0));
-  const fan = (idx: number) => (n <= 1 ? 0 : (idx - (n - 1) / 2) * 3);
+  const fan = (idx: number) => (n <= 1 || pile ? 0 : (idx - (n - 1) / 2) * 3);
 </script>
 
 <div class="hand" class:small>
   <div class="row">
     <span class="tag">{label}</span>
-    <span class="score" class:bust={v.bust}>{score}</span>
+    {#if !plain}<span class="score" class:bust={v.bust}>{score}</span>{/if}
   </div>
-  <div class="cards" class:bust={v.bust}>
+  <!-- a pile takes up to 14rem, however many 5.6rem cards are in it -->
+  <div
+    class="cards"
+    class:bust={v.bust}
+    style:--overlap={pile && n > 1 ? `${Math.max(1.5, 5.6 - 8.4 / (n - 1))}rem` : null}
+  >
     {#each cards as card, i (i)}
       <PlayingCard {card} {i} rot={fan(i)} />
     {/each}

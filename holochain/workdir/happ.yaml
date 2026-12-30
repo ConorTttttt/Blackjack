@@ -1,6 +1,6 @@
 manifest_version: '0'
 name: blackjack
-description: Card tables on Holochain — Blackjack, Dragon Tiger and Baccarat (casino ledger DNA is next).
+description: Card tables on Holochain — Blackjack, Dragon Tiger, Baccarat, Andar Bahar and Roulette (casino ledger DNA is next).
 roles:
   - name: table
     provisioning:

@@ -30,7 +30,7 @@ import {
   openLobby,
   openTable,
 } from "./matchmaking.mjs";
-import type { ActKind, CoupView, GameId, History, RoundView, Side } from "./types";
+import type { ActKind, CoupView, GameId, History, RoundView, Stake } from "./types";
 
 /**
  * Human-shareable game code: 12 chars (60 bits), no easily-confused glyphs,
@@ -78,11 +78,13 @@ export class Table {
   round = $state(0);
   /** the round at a Blackjack table... */
   view = $state<RoundView | null>(null);
-  /** ...or at a Dragon Tiger or Baccarat one */
+  /** ...or at one of the other games */
   coup = $state<CoupView | null>(null);
   /** what is played where we sit, or was last looked for */
   game = $state<GameId>("blackjack");
   history = $state<History | null>(null);
+  /** the result has been played out on the table; until then the credits keep quiet */
+  shown = $state(false);
   loading = $state(true);
   /** the dealer has stopped answering */
   dealerAway = $state(false);
@@ -206,6 +208,7 @@ export class Table {
   private clearRound() {
     this.view = null;
     this.coup = null;
+    this.shown = false;
   }
 
   private setUrl(key: "table" | "join", value: string | null) {
@@ -302,6 +305,7 @@ export class Table {
       // The history can trail the table, so ask until it has this round.
       if (
         view.phase === "settled" &&
+        (this.shown || !("game" in view)) &&
         !this.history?.rounds.some((r) => r.round === round && r.settled)
       ) {
         void this.refreshHistory();
@@ -342,9 +346,10 @@ export class Table {
 
   // ---- player actions --------------------------------------------------
 
-  /** `side` is for Dragon Tiger and Baccarat, where a bet backs a hand. */
-  async placeBet(amount: number, side?: Side) {
-    await this.act("place_bet", { round: this.round, amount, ...(side && { side }) });
+  /** A Blackjack bet is an amount; in the other games it is chips on spots. */
+  async placeBet(bet: number | Stake[]) {
+    const wager = typeof bet === "number" ? { amount: bet } : { stakes: bet };
+    await this.act("place_bet", { round: this.round, ...wager });
   }
 
   async move(action: ActKind) {

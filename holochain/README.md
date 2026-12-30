@@ -1,6 +1,7 @@
 # Card tables on Holochain
 
-Blackjack, Dragon Tiger and Baccarat as a Holochain hApp. Design notes are
+Blackjack, Dragon Tiger, Baccarat, Andar Bahar and Roulette as a Holochain
+hApp. Design notes are
 in the root `README` discussion; this tree is the build.
 
 ## Shape
@@ -19,8 +20,8 @@ Three DNAs:
   enforces the Blackjack rules on each one as it lands. A `Deal` whose Merkle
   proof does not open the committed root is *invalid*, not merely ignored, so a
   cheating dealer forks their own source chain.
-- **`coup`** — Dragon Tiger and Baccarat, in the same two parts. See
-  [below](#dragon-tiger-and-baccarat).
+- **`coup`** — Dragon Tiger, Baccarat, Andar Bahar and Roulette, in the same two parts.
+  See [below](#dragon-tiger-baccarat-andar-bahar-and-roulette).
 - **`casino`** (next phase) — one shared network: table discovery, the
   countersigned points ledger (buy-in / cash-out / session settle), and dealer
   reputation.
@@ -31,7 +32,7 @@ Three DNAs:
 crates/blackjack-core/     pure rules + shoe Merkle commitment, ported from the
                            TypeScript `src/deck.ts` / `deck-commit.ts` / the
                            replay core of `game-state.ts`. Plain `cargo test`.
-crates/coup-core/          pure Dragon Tiger and Baccarat rules
+crates/coup-core/          pure rules of the other games
 dnas/coup/                 laid out like dnas/table
 dnas/table/
   zomes/integrity/table_integrity/   entry + link types, validate()
@@ -125,20 +126,20 @@ counterpart: it opens the seed when betting closes.
 They are in the coordinators, so the DNA hashes are unaffected. An older version at
 the same table sends no nudges, and counts as online.
 
-## Dragon Tiger and Baccarat
+## Dragon Tiger, Baccarat, Andar Bahar and Roulette
 
-You back one of two hands, or a tie, and the cards decide. Nobody chooses
+You put chips on one spot or several, and the cards decide. Nobody chooses
 anything after the bet, so the round is much shorter than Blackjack's:
 
 ```text
-ShoeCommit <- Bet (hidden seed, side) <- RoundOpen <- SeedReveal <- Deal
+ShoeCommit <- Bet (hidden seed, stakes) <- RoundOpen <- SeedReveal <- Deal
                                                                  \- or Claim
 ```
 
 | Entry | Author | Validation |
 | --- | --- | --- |
 | `Offer` / `Accept` / `Match` | lobby | as in Blackjack; the offer names the game |
-| `ShoeCommit`, `Bet`, `RoundOpen`, `SeedReveal` | | as in Blackjack; a bet's side must belong to the game |
+| `ShoeCommit`, `Bet`, `RoundOpen`, `SeedReveal` | | as in Blackjack; a bet is a list of stakes, each on a different spot that belongs to the game |
 | `Deal` | dealer | the whole deck: legal, and the one sealed before the bets; every seed, or the time to reveal has passed |
 | `Claim` | any player | the dealer's time has run out |
 
@@ -154,8 +155,20 @@ result: `deal_result` computes it from the deck and the seeds. If there is both 
 | Tie pays | 8:1 | 8:1 |
 | On a tie, the other bets | lose half | are returned |
 
+**Andar Bahar.** The first card is the joker. Cards then go to Andar and Bahar in
+turn until one matches its rank. Andar goes first and so wins 51.5% of the time;
+it pays 1:1 less 10%, Bahar 1:1. There is no tie.
+
+**Roulette.** A single-zero wheel, spun with the same sealed deck, so it needs no
+other source of chance. The first 37 cards in canonical order stand for the
+pockets 0 to 36, and the first of those to come out of the shuffled deck is where
+the ball lands. A number pays 35:1, a dozen or column 2:1, red, black, even, odd,
+1 to 18 and 19 to 36 pay 1:1, and zero loses all but a bet on zero. The house keeps
+1/37 on every spot. Splits, streets and corners are not offered.
+
 Chips are whole and fractions go to the house, so a winning Banker bet of 10 pays
-9. A dealer that quits pays every bet as if it had won, a tie bet 8:1 included: it
+9. A dealer that quits pays each player the most their stakes could have won
+together, 35:1 on a number included: it
 can work out the result before anyone else, so anything less would make walking
 away from a bad one worthwhile. The limits above apply here too, and everyone's
 bet rides on the same cards, so a player colluding with the dealer who withholds
@@ -191,7 +204,7 @@ cargo test -p blackjack-core -p coup-core
 - [x] timeouts and dealer default (`tests/tests/forfeits.rs`)
 - [x] cheating scenarios (`tests/tests/cheating.rs`), driven by the test-only
       `tests/cheat_zome`, which is never bundled in the happ
-- [x] Dragon Tiger and Baccarat, with the same coverage in `tests/coup`
+- [x] Dragon Tiger, Baccarat, Andar Bahar and Roulette, covered in `tests/coup`
 - [x] credits / history, derived per table
 - [ ] witnesses for disputes
 - [ ] joining a table that is already open

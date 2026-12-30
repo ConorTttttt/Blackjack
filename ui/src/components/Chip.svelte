@@ -1,7 +1,11 @@
 <script lang="ts">
   /* One casino chip, in the usual colour for its value. */
-  let { value, size = "3.4rem", bare = false }: { value: number; size?: string; bare?: boolean } =
-    $props();
+  let {
+    value,
+    size = "3.4rem",
+    bare = false,
+    text = String(value),
+  }: { value: number; size?: string; bare?: boolean; text?: string } = $props();
   const COLORS: Record<number, string> = {
     1: "#8b8378",
     5: "#b3202e",
@@ -13,7 +17,7 @@
 </script>
 
 <span class="disc" style="--c:{COLORS[value] ?? COLORS[1]};--s:{size}" aria-hidden="true">
-  {#if !bare}{value}{/if}
+  {#if !bare}{text}{/if}
 </span>
 
 <style>

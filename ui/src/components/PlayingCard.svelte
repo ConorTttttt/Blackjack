@@ -62,7 +62,7 @@
     box-shadow:
       0 6px 14px rgba(0, 0, 0, 0.45),
       inset 0 0 0 1px rgba(0, 0, 0, 0.14);
-    margin-left: -1.5rem;
+    margin-left: calc(-1 * var(--overlap, 1.5rem));
     transform: rotate(var(--rot));
     transform-origin: bottom center;
     flex: 0 0 auto;

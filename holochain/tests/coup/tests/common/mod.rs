@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use coup_core::{Coup, Game, Outcome, Side};
+use coup_core::{Coup, Game, Outcome, Side, Stake};
 use coup_integrity::*;
 use holochain::prelude::*;
 use holochain::sweettest::*;
@@ -17,8 +17,7 @@ pub const BET: u32 = 25;
 #[derive(serde::Serialize, Debug)]
 pub struct PlaceBetInput {
     pub round: u32,
-    pub amount: u32,
-    pub side: Side,
+    pub stakes: Vec<Stake>,
 }
 
 #[derive(serde::Deserialize, Debug, PartialEq, Eq, Clone)]
@@ -35,7 +34,7 @@ pub enum DealerStep {
 pub struct SeatView {
     pub player: AgentPubKey,
     pub bet: Option<u32>,
-    pub side: Option<Side>,
+    pub stakes: Vec<Stake>,
     pub outcome: Option<Outcome>,
     pub delta: Option<i64>,
 }
@@ -201,7 +200,10 @@ impl Table {
     }
 
     pub async fn bet(&self, i: usize, side: Side) {
-        let input = PlaceBetInput { round: ROUND, amount: BET, side };
+        self.stake(i, vec![on(side)]).await;
+    }
+    pub async fn stake(&self, i: usize, stakes: Vec<Stake>) {
+        let input = PlaceBetInput { round: ROUND, stakes };
         let _: ActionHash = self.call(i, "place_bet", input).await.unwrap();
         self.sync().await;
     }
@@ -219,6 +221,11 @@ impl Table {
         assert!(self.call::<_, bool>(i, "player_advance", ROUND).await.unwrap());
         self.sync().await;
     }
+}
+
+/// The usual stake.
+pub fn on(side: Side) -> Stake {
+    Stake { on: side, amount: BET }
 }
 
 pub fn refused<T: std::fmt::Debug>(result: Result<T, String>, why: &str) {
