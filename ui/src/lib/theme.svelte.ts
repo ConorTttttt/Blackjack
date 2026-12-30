@@ -11,11 +11,7 @@ function initial(): Theme {
   } catch {
     /* private mode — fall through */
   }
-  try {
-    return matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-  } catch {
-    return "dark";
-  }
+  return "dark"; // whatever the system prefers: it is a casino
 }
 
 class ThemeStore {

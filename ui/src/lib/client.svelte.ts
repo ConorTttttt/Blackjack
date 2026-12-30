@@ -92,7 +92,6 @@ export class Table {
   lastError = $state<string | null>(null);
 
   #debounce: ReturnType<typeof setTimeout> | null = null;
-  #historyForRound = -1;
   #search = 0;
   #misses = 0;
   /** the cell whose dealer we are waiting to hear from */
@@ -189,7 +188,6 @@ export class Table {
     this.round = round;
     this.clearRound();
     this.history = null;
-    this.#historyForRound = -1;
     this.setUrl("table", cell);
     await this.refresh();
     void this.refreshHistory();
@@ -301,8 +299,11 @@ export class Table {
         // Our half of the shuffle; nothing for the person to decide.
         await this.call("player_advance", round);
       }
-      if (view.phase === "settled" && this.#historyForRound !== this.round) {
-        this.#historyForRound = this.round;
+      // The history can trail the table, so ask until it has this round.
+      if (
+        view.phase === "settled" &&
+        !this.history?.rounds.some((r) => r.round === round && r.settled)
+      ) {
         void this.refreshHistory();
       }
     } catch (e) {

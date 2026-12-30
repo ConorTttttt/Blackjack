@@ -1,5 +1,9 @@
 <script lang="ts">
+  import BetRail from "./BetRail.svelte";
+  import ChipStack from "./ChipStack.svelte";
   import DealerAway from "./DealerAway.svelte";
+  import Felt from "./Felt.svelte";
+  import FeltText from "./FeltText.svelte";
   import Hand from "./Hand.svelte";
   import type { Table } from "../lib/client.svelte";
   import { shortHash } from "../lib/hash";
@@ -10,13 +14,13 @@
   let v = $derived(table.view);
   let me = $derived(v?.my_seat == null ? null : v.seats[v.my_seat]);
   let deciding = $derived(v?.phase === "playing" && me?.status === "deciding");
+  let betting = $derived(v?.phase === "betting" && me != null && me.bet == null);
   let othersPlaying = $derived(
     v?.seats.filter((s) => s !== me && s.status === "deciding").length ?? 0,
   );
 
   let staged = $state(20);
   let busy = $state(false);
-  const chips = [10, 25, 50, 100];
 
   let now = $state(Date.now());
   $effect(() => {
@@ -58,6 +62,12 @@
     return time ? `${wager} · ${time}` : wager;
   }
 
+  /** Seats follow the curve of the table: the middle ones sit lowest. */
+  function sag(i: number): number {
+    const mid = ((v?.seats.length ?? 1) - 1) / 2;
+    return mid === 0 ? 0 : 1 - Math.abs(i - mid) / mid;
+  }
+
   async function guard(fn: () => Promise<unknown>) {
     if (busy) return;
     busy = true;
@@ -71,12 +81,12 @@
   }
 </script>
 
-<div class="felt panel">
+<Felt game="blackjack">
   <Hand label="Dealer" cards={v?.dealer_cards ?? []} holeDown={v?.phase === "playing" && v.hole_down} />
 
   <div class="mid">
     <span
-      class="pill"
+      class="sign"
       class:accent={deciding || v?.phase === "betting"}
       class:danger={v?.phase === "disputed"}
       class:ok={v?.phase === "settled"}
@@ -90,14 +100,23 @@
     {/if}
   </div>
 
+  <FeltText title="BLACKJACK PAYS 3 TO 2" rules="Dealer stands on all 17s. No insurance." />
+
   <div class="seats">
     {#each v?.seats ?? [] as s, i (i)}
-      <div class="seat" class:me={i === v?.my_seat} class:out={s.bet == null}>
+      <div class="seat" class:me={i === v?.my_seat} class:out={s.bet == null && !(betting && i === v?.my_seat)} style="--sag:{sag(i)}">
         <Hand
           label={i === v?.my_seat ? "You" : shortHash(s.player)}
           cards={s.cards}
           small={(v?.seats.length ?? 0) > 2 && i !== v?.my_seat}
         />
+        <span class="circle">
+          {#if s.bet != null}
+            <ChipStack amount={s.doubled ? s.bet * 2 : s.bet} />
+          {:else if betting && i === v?.my_seat && staged >= 1}
+            <ChipStack amount={staged} ghost />
+          {/if}
+        </span>
         <span class="note">
           {seatNote(s)}
           {#if s.delta != null}
@@ -110,34 +129,19 @@
     {/each}
   </div>
 
-  <div class="rules">Blackjack pays 3 : 2 · Dealer stands on all 17 · Insurance N/A</div>
-</div>
+</Felt>
 
 <div class="dock panel">
-  {#if v?.phase === "betting" && me && me.bet == null}
-    <div class="row wrap">
-      <div class="field" style="max-width:8rem">
-        <span class="field-label">Bet</span>
-        <input type="number" min="1" bind:value={staged} />
-      </div>
-      {#each chips as c (c)}
-        <button class="tiny" type="button" onclick={() => (staged += c)}>+{c}</button>
-      {/each}
-      <button class="tiny ghost" type="button" onclick={() => (staged = 0)}>clear</button>
-      <button
-        class="play"
-        type="button"
-        disabled={busy || staged < 1}
-        onclick={() => guard(() => table.placeBet(staged))}
-      >
-        Place bet
-      </button>
-      {#if left(v.betting_closes)}
-        <span class="note">betting closes in {left(v.betting_closes)}</span>
-      {/if}
-    </div>
+  {#if betting}
+    <BetRail
+      bind:amount={staged}
+      action="Place bet"
+      ready={!busy}
+      closes={left(v?.betting_closes)}
+      onBet={() => guard(() => table.placeBet(staged))}
+    />
   {:else if deciding}
-    <div class="row wrap">
+    <div class="row wrap moves">
       <button
         class="play"
         type="button"
@@ -203,24 +207,21 @@
 </div>
 
 <style>
-  .felt {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 1.6rem;
-    padding: 2.4rem 1rem 3rem;
-    border: 1px solid var(--border-strong);
-    background:
-      radial-gradient(
-        720px 320px at 50% 34%,
-        color-mix(in srgb, var(--accent) 18%, transparent),
-        transparent 72%
-      ),
-      color-mix(in srgb, var(--bg-elev) 60%, var(--panel));
-    box-shadow:
-      var(--shadow),
-      inset 0 1px 0 color-mix(in srgb, var(--text) 7%, transparent);
+  .sign {
+    padding: 0.25rem 1rem;
+    border: 1px solid var(--ink);
+    border-radius: var(--radius-badge);
+    background: rgba(0, 0, 0, 0.45);
+    font-weight: 600;
+  }
+  .sign.accent,
+  .sign.ok {
+    background: var(--ink);
+    color: #211503;
+  }
+  .sign.danger {
+    border-color: var(--danger);
+    color: var(--danger);
   }
   .mid {
     display: flex;
@@ -228,20 +229,12 @@
     align-items: center;
     gap: 0.5rem;
   }
-  /* fixed, out of the active card area */
-  .rules {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0.9rem;
-    text-align: center;
-    font-size: 0.72rem;
-    text-transform: uppercase;
-    letter-spacing: 0.14em;
-    color: color-mix(in srgb, var(--text) 42%, transparent);
-    pointer-events: none;
-  }
+  /* always in reach, however tall the table is */
   .dock {
+    position: sticky;
+    bottom: 0.6rem;
+    z-index: 5;
+    box-shadow: var(--shadow);
     margin-top: 1rem;
     display: flex;
     flex-direction: column;
@@ -277,8 +270,17 @@
   .grow-0 {
     margin-left: auto;
   }
+  .moves {
+    justify-content: center;
+  }
+  .moves button {
+    min-width: 7rem;
+    padding: 0.7rem 1.2rem;
+    font-size: 1.05rem;
+  }
   .seats {
     display: flex;
+    align-items: flex-end;
     flex-wrap: wrap;
     justify-content: center;
     gap: 0.6rem 1.4rem;
@@ -293,9 +295,30 @@
     border: 1px solid transparent;
   }
   .seat.me {
-    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    border-color: var(--border);
+    background: rgba(0, 0, 0, 0.14);
+  }
+  /* the betting spot in front of each seat */
+  .circle {
+    display: grid;
+    place-items: center;
+    width: 4.7rem;
+    height: 4.7rem;
+    border: 2px solid color-mix(in srgb, var(--ink) 65%, transparent);
+    border-radius: 50%;
   }
   .seat.out {
     opacity: 0.5;
+  }
+  @media (min-width: 761px) {
+    .seat {
+      transform: translateY(calc(var(--sag) * 1.4rem));
+    }
+  }
+  @media (max-width: 760px) {
+    .moves button {
+      min-width: 0;
+      flex: 1;
+    }
   }
 </style>

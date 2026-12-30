@@ -1,6 +1,10 @@
 <script lang="ts">
   /* Dragon Tiger and Baccarat: back a hand (or a tie), then watch the cards. */
+  import BetRail from "./BetRail.svelte";
+  import ChipStack from "./ChipStack.svelte";
   import DealerAway from "./DealerAway.svelte";
+  import Felt from "./Felt.svelte";
+  import FeltText from "./FeltText.svelte";
   import Hand from "./Hand.svelte";
   import type { Table } from "../lib/client.svelte";
   import { shortHash } from "../lib/hash";
@@ -21,14 +25,15 @@
     table.game === "dragon_tiger" ? ["dragon", "tie", "tiger"] : ["player", "tie", "banker"],
   );
   const rules = {
-    dragon_tiger: "High card wins, ace low · Tie pays 8 : 1 · Dragon and Tiger lose half on a tie",
-    baccarat: "Closest to 9 wins · Tie pays 8 : 1 · Banker pays 1 : 1 less 5% · Ties push",
+    dragon_tiger: "High card wins, ace low. Dragon and Tiger lose half on a tie.",
+    baccarat: "Closest to 9 wins. Player and Banker bets are returned on a tie.",
   };
+  const pays = (s: Side) =>
+    s === "tie" ? "pays 8 to 1" : s === "banker" ? "pays 1 to 1, less 5%" : "pays 1 to 1";
 
   let staged = $state(20);
   let side = $state<Side | null>(null);
   let busy = $state(false);
-  const chips = [10, 25, 50, 100];
 
   let now = $state(Date.now());
   $effect(() => {
@@ -57,6 +62,7 @@
     }, CARD_MS);
     return () => clearInterval(t);
   });
+  let betting = $derived(v?.phase === "betting" && me != null && me.bet == null);
   let over = $derived(v?.phase === "settled" && shown >= dealt);
 
   /** The cards of one hand turned over so far: two rounds alternate, then thirds. */
@@ -113,7 +119,8 @@
   <span class="mono delta" class:win={n > 0} class:lose={n < 0}>{n >= 0 ? "+" : ""}{n}</span>
 {/snippet}
 
-<div class="felt panel">
+{#if table.game !== "blackjack"}
+<Felt game={table.game}>
   <div class="hands">
     <div class="spot" class:won={over && v?.coup?.winner === sides[0]}>
       <Hand
@@ -133,7 +140,7 @@
 
   <div class="mid" aria-live="polite">
     <span
-      class="pill"
+      class="sign"
       class:accent={v?.phase === "betting"}
       class:danger={v?.phase === "disputed"}
       class:ok={over}
@@ -147,6 +154,37 @@
     {/if}
   </div>
 
+  <!-- The spots to bet on, with everybody's chips on them. -->
+  <div class="spots" role="group" aria-label="What to bet on">
+    {#each sides as s (s)}
+      <button
+        type="button"
+        class="zone"
+        class:tie={s === "tie"}
+        class:picked={betting && side === s}
+        class:won={over && v?.coup?.winner === s}
+        aria-pressed={betting ? side === s : undefined}
+        disabled={!betting}
+        onclick={() => (side = s)}
+      >
+        <strong>{SIDE_TEXT[s]}</strong>
+        <span class="pays">{pays(s)}</span>
+        <span class="stacks">
+          {#if betting && side === s && staged >= 1}
+            <ChipStack amount={staged} label="wins {winnings(s, staged)}" ghost />
+          {/if}
+          {#each v?.seats ?? [] as seat, i (i)}
+            {#if seat.bet != null && seat.side === s}
+              <ChipStack amount={seat.bet} label={i === v?.my_seat ? "You" : shortHash(seat.player)} />
+            {/if}
+          {/each}
+        </span>
+      </button>
+    {/each}
+  </div>
+
+  <FeltText title={table.game === "baccarat" ? "BACCARAT" : "DRAGON TIGER"} rules={rules[table.game]} />
+
   <div class="seats">
     {#each v?.seats ?? [] as s, i (i)}
       <div class="seat" class:me={i === v?.my_seat} class:out={s.bet == null}>
@@ -158,47 +196,18 @@
       </div>
     {/each}
   </div>
-
-  {#if table.game !== "blackjack"}<div class="rules">{rules[table.game]}</div>{/if}
-</div>
+</Felt>
+{/if}
 
 <div class="dock panel">
-  {#if v?.phase === "betting" && me && me.bet == null}
-    <div class="sides" role="group" aria-label="What to bet on">
-      {#each sides as s (s)}
-        <button
-          type="button"
-          class="side"
-          class:primary={side === s}
-          aria-pressed={side === s}
-          onclick={() => (side = s)}
-        >
-          <strong>{SIDE_TEXT[s]}</strong>
-          <span>wins {staged >= 1 ? winnings(s, staged) : 0}</span>
-        </button>
-      {/each}
-    </div>
-    <div class="row wrap">
-      <div class="field" style="max-width:8rem">
-        <span class="field-label">Bet</span>
-        <input type="number" min="1" step="1" bind:value={staged} />
-      </div>
-      {#each chips as c (c)}
-        <button class="tiny" type="button" onclick={() => (staged += c)}>+{c}</button>
-      {/each}
-      <button class="tiny ghost" type="button" onclick={() => (staged = 0)}>clear</button>
-      <button
-        class="play"
-        type="button"
-        disabled={busy || !side || !Number.isInteger(staged) || staged < 1}
-        onclick={() => guard(() => table.placeBet(staged, side!))}
-      >
-        {side ? `Bet on ${SIDE_TEXT[side]}` : "Pick a side"}
-      </button>
-      {#if left(v.betting_closes)}
-        <span class="note">betting closes in {left(v.betting_closes)}</span>
-      {/if}
-    </div>
+  {#if betting}
+    <BetRail
+      bind:amount={staged}
+      action={side ? `Bet on ${SIDE_TEXT[side]}` : "Pick a spot"}
+      ready={!busy && side != null}
+      closes={left(v?.betting_closes)}
+      onBet={() => guard(() => table.placeBet(staged, side!))}
+    />
   {:else if over || v?.phase === "disputed"}
     <div class="row wrap">
       {#if v?.phase === "disputed"}
@@ -243,38 +252,89 @@
 </div>
 
 <style>
-  .felt {
+  .spots {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1fr);
+    gap: 0.6rem;
+    width: min(100%, 50rem);
+  }
+  .zone {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 1.4rem;
-    padding: 2rem 1rem 1rem;
-    border: 1px solid var(--border-strong);
-    background:
-      radial-gradient(
-        720px 320px at 50% 34%,
-        color-mix(in srgb, var(--accent) 18%, transparent),
-        transparent 72%
-      ),
-      color-mix(in srgb, var(--bg-elev) 60%, var(--panel));
-    box-shadow:
-      var(--shadow),
-      inset 0 1px 0 color-mix(in srgb, var(--text) 7%, transparent);
+    gap: 0.1rem;
+    min-height: 9.4rem;
+    padding: 0.6rem 0.4rem;
+    border: 2px solid color-mix(in srgb, var(--ink) 60%, transparent);
+    border-radius: 0.6rem;
+    background: rgba(0, 0, 0, 0.12);
+    color: var(--ink);
+  }
+  .zone strong {
+    font-family: var(--display);
+    font-size: 1.5rem;
+    line-height: 1.2;
+  }
+  .zone:disabled {
+    opacity: 1;
+    cursor: default;
+  }
+  .zone:not(:disabled):hover,
+  .zone.picked {
+    background: rgba(255, 240, 200, 0.16);
+  }
+  .zone.picked,
+  .zone.won {
+    border-color: var(--ink);
+    box-shadow: 0 0 0 2px var(--ink);
+  }
+  .zone.won {
+    background: color-mix(in srgb, var(--ink) 30%, transparent);
+  }
+  .pays {
+    color: var(--text-dim);
+    font-size: 0.78rem;
+    font-weight: 500;
+  }
+  .stacks {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 0.3rem 0.6rem;
+    margin-top: auto;
   }
   .hands {
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
-    gap: 1rem 3rem;
+    gap: 0.5rem 3rem;
   }
   .spot {
-    min-width: 16rem;
-    padding: 0.8rem;
+    min-width: 15rem;
+    padding: 0.4rem 0.8rem;
     border-radius: var(--radius);
     border: 1px solid transparent;
   }
   .spot.won {
-    border-color: var(--ok);
+    border-color: var(--ink);
+    background: rgba(0, 0, 0, 0.18);
+  }
+  .sign {
+    padding: 0.25rem 1rem;
+    border: 1px solid var(--ink);
+    border-radius: var(--radius-badge);
+    background: rgba(0, 0, 0, 0.45);
+    font-weight: 600;
+  }
+  .sign.accent,
+  .sign.ok {
+    background: var(--ink);
+    color: #211503;
+  }
+  .sign.danger {
+    border-color: var(--danger);
+    color: var(--danger);
   }
   .mid {
     display: flex;
@@ -298,37 +358,21 @@
     border: 1px solid var(--border);
   }
   .seat.me {
-    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    border-color: var(--ink);
   }
   .seat.out {
     opacity: 0.5;
   }
-  .rules {
-    text-align: center;
-    font-size: 0.78rem;
-    color: var(--text-dim);
-  }
+  /* always in reach, however tall the table is */
   .dock {
+    position: sticky;
+    bottom: 0.6rem;
+    z-index: 5;
+    box-shadow: var(--shadow);
     margin-top: 1rem;
     display: flex;
     flex-direction: column;
     gap: 0.6rem;
-  }
-  .sides {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 0.5rem;
-  }
-  .side {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.15rem;
-    padding: 0.6rem;
-  }
-  .side span {
-    font-size: 0.8rem;
-    font-variant-numeric: tabular-nums;
   }
   .row.wrap {
     flex-wrap: wrap;
@@ -354,5 +398,36 @@
   }
   .next {
     margin-left: auto;
+  }
+  @media (max-width: 760px) {
+    .hands {
+      flex-wrap: nowrap;
+      gap: 0;
+      zoom: 0.72;
+    }
+    .spot {
+      min-width: 0;
+      padding: 0.3rem;
+    }
+    .spots {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.35rem;
+    }
+    .zone {
+      padding: 0.5rem 0.15rem;
+    }
+    .pays {
+      font-size: 0.72rem;
+    }
+    /* whose bet it is, on a line of its own */
+    .zone :global(.amount) {
+      max-width: 6.2rem;
+      white-space: normal;
+      border-radius: 0.6rem;
+      font-size: 0.68rem;
+    }
+    .zone strong {
+      font-size: 1.15rem;
+    }
   }
 </style>

@@ -60,7 +60,7 @@
       <h3>New table</h3>
       <span class="field-label">Up to five players against one dealer.</span>
     </div>
-    <button class="ghost" type="button" onclick={() => el.close()}>Close ✕</button>
+    <button class="ghost" style="white-space: nowrap" type="button" onclick={() => el.close()}>Close ✕</button>
   </div>
 
   <div class="row games" role="group" aria-label="Game">
