@@ -55,11 +55,14 @@ async function main(): Promise<void> {
     strategy: simpleStrategy,
   });
 
+  let playing = true;
   for (const [c, e] of [
     [dealerClient, dealer],
     [playerClient, player],
   ] as const) {
-    c.onChange(() => e.react());
+    c.onChange(() => {
+      if (playing) e.react();
+    });
   }
   dealer.react();
   player.react();
@@ -69,6 +72,18 @@ async function main(): Promise<void> {
     const settled = s.rounds.filter((r) => r.phase === "settled").length;
     return settled >= ROUNDS || s.closed;
   }, 120_000);
+
+  // Stop there and let the last blobs arrive, or one seat may be a step ahead.
+  playing = false;
+  let last = "";
+  let since = Date.now();
+  await until(() => {
+    const now = `${playerClient.getBlobs().length}/${dealerClient.getBlobs().length}`;
+    if (now !== last) since = Date.now();
+    last = now;
+    const [p, d] = now.split("/");
+    return p === d && Date.now() - since > 1_000;
+  }, 20_000);
 
   const ps = buildTableState(gameId, playerClient.agentId, playerClient.getBlobs());
   const ds = buildTableState(gameId, dealerClient.agentId, dealerClient.getBlobs());

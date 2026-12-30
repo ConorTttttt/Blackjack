@@ -175,8 +175,7 @@ export function buildTableState(
     blobs.push(candidate);
   }
 
-  // 2. The table is defined by the dealer's own game_open. A second, different
-  //    one leaves no agreed terms, so the table is void.
+  // 2. The table is defined by the dealer's own game_open.
   const opens = blobs.filter(isGameOpen).filter((o) => {
     const genuine =
       o.agentId === o.dealerId &&
@@ -185,8 +184,35 @@ export function buildTableState(
     if (!genuine) issues.push(`ignored a game_open from ${short(o.agentId)}, who is not the dealer`);
     return genuine;
   });
-  const conflicting = opens.some((o) => !sameOpen(o, opens[0]!));
-  const open = conflicting ? null : (opens[0] ?? null);
+  const distinct = opens.filter((o, i) => opens.findIndex((p) => sameOpen(o, p)) === i);
+  if (distinct.length > 1) {
+    // Blobs arrive in any order, so "the first" is not something the seats can
+    // agree on. Whichever opening is best for the player stands.
+    const rest = blobs.filter((b) => !isGameOpen(b));
+    const gain = (s: TableState) => s.balance - s.startingChips;
+    const best = distinct
+      .map((o) => buildTableState(gameId, myAgentId, [o, ...rest], dealerId))
+      .reduce((a, b) => {
+        const order =
+          gain(b) - gain(a) ||
+          b.balance - a.balance ||
+          (b.open!.signature < a.open!.signature ? 1 : -1);
+        return order > 0 ? b : a;
+      });
+    return {
+      ...best,
+      issues: [
+        ...issues,
+        ...best.issues,
+        "CHEAT: more than one differing game_open; the opening best for the player stands",
+      ],
+      closed: true,
+      closedReason: "the dealer opened the table on conflicting terms",
+      phase: "closed",
+      myTurn: false,
+    };
+  }
+  const open = opens[0] ?? null;
 
   const base: TableState = {
     gameId,
@@ -210,12 +236,6 @@ export function buildTableState(
     issues,
   };
 
-  if (conflicting) {
-    issues.push("CHEAT: more than one differing game_open; the table is void");
-    base.closed = true;
-    base.closedReason = "the table was opened on conflicting terms";
-    base.phase = "closed";
-  }
   if (open === null) return base;
 
   base.role =

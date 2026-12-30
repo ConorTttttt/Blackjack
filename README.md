@@ -130,7 +130,8 @@ Signing two different versions of one decision is cheating instead:
 - two different bets for a round, or two different moves for a step, cost the
   player every chip they have and close the table;
 - two different shoes for a round cost the dealer twice the player's stake;
-- two different `game_open` blobs from the dealer void the table. Only the dealer
+- two different `game_open` blobs from the dealer close the table, on
+  whichever terms are best for the player. Only the dealer
   a `game_open` names can sign it, and each seat keeps to the first dealer it
   meets.
 

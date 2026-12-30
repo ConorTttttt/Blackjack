@@ -138,6 +138,9 @@ function hasCommon(v: Record<string, unknown>): boolean {
   );
 }
 
+/** A Merkle root exactly as `shoeRoot` writes it. */
+const isRoot = (v: unknown): boolean => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+
 const isRound = (v: unknown): boolean => Number.isInteger(v) && (v as number) >= 0;
 
 export function isGameOpen(v: unknown): v is GameOpen {
@@ -159,7 +162,7 @@ export function isShoeCommit(v: unknown): v is ShoeCommit {
     v.type === "shoe_commit" &&
     hasCommon(v) &&
     isRound(v.round) &&
-    typeof v.merkleRoot === "string" &&
+    isRoot(v.merkleRoot) &&
     Number.isInteger(v.deckCount)
   );
 }

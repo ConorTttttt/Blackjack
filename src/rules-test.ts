@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign as edSign } from "node:crypto";
-import type { GameBlob, Unsigned } from "./blob-types.js";
+import { isShoeCommit, type GameBlob, type Unsigned } from "./blob-types.js";
 import { esc } from "../web/esc.js";
 import { networkKeyFor, nodeAccessHandler } from "./access.js";
 import { BlobGate, MAX_BLOBS_PER_ROUND } from "./blob-gate.js";
@@ -615,9 +615,14 @@ function contradictions(): void {
   const theirs = stranger.sign<GameOpen>({ ...rich, agentId: stranger.agentId, dealerId: stranger.agentId });
   check("a stranger's opening is ignored once the dealer is known",
     view([...bust, theirs], t.dealer.agentId).balance === 480);
-  const twice = view([...bust, t.dealer.sign<GameOpen>(rich)], t.dealer.agentId);
-  check("two different openings by the dealer void the table",
-    twice.closed && twice.rounds.length === 0 && twice.issues.some((i) => i.includes("CHEAT")));
+  const reopen = (over: Partial<GameOpen>) => t.dealer.sign<GameOpen>({ ...terms, ...over, timestamp: 0 });
+  const profits = [{ minBet: 90 }, { startingChips: 5 }, { startingChips: 9_000 }, { playerId: stranger.agentId }]
+    .flatMap((over) => [[...win, reopen(over)], [reopen(over), ...win]])
+    .map((blobs) => view(blobs, t.dealer.agentId));
+  check("a dealer cannot undo losses by opening again, in either order",
+    profits.every((s) => s.balance - s.startingChips === 20 && s.rounds.length === 1));
+  check("opening on two sets of terms closes the table and is flagged",
+    profits.every((s) => s.closed && s.issues.some((i) => i.includes("CHEAT"))));
 
   // --- the dealer's own contradiction
   const secondRoot = t.dealer.sign<ShoeCommit>({
@@ -681,6 +686,14 @@ async function edges(): Promise<void> {
   check("a stored blob offered again uses no more of that", store.accept(blob(0), agent.agentId, 1) !== null);
 
   const page = esc(`<img src=x onerror="a('b')">&`);
+  const commit = {
+    type: "shoe_commit", gameId: GAME, agentId: agent.agentId, round: 0,
+    deckCount: 52, timestamp: 1, signature: "",
+  };
+  check("a shoe root must be 64 hex digits",
+    isShoeCommit({ ...commit, merkleRoot: "ab".repeat(32) }) &&
+      ["", "ab", "AB".repeat(32), `${"ab".repeat(32)}\n`, "<img src=x>".padEnd(64, "a")]
+        .every((merkleRoot) => !isShoeCommit({ ...commit, merkleRoot })));
   check("text placed in a page is inert", !/[<>"']/.test(page) && page.endsWith("&amp;"));
 
   check("a shuffle is a whole deck", isLegalDeck(shuffledDeck()));

@@ -336,7 +336,7 @@ function provablyFair(s: TableState, a: RoundView | null): string {
         live
           ? `<div class="text-[11px] text-on-surface-variant break-all">
                <div class="uppercase tracking-widest text-outline mb-1">Round ${a!.round} shoe root</div>
-               <code class="text-primary">${a!.merkleRoot!.slice(0, 32)}…</code>
+               <code class="text-primary">${esc(a!.merkleRoot!.slice(0, 32))}…</code>
              </div>`
           : ""
       }
