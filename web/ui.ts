@@ -7,6 +7,7 @@
  * engine supports: one bet, then hit / stand / double, then leave.
  */
 
+import { esc } from "./esc.js";
 import { cardLabel, handValue, type Card } from "../src/deck.js";
 import type { RoundView, TableState } from "../src/game-state.js";
 import type { TableEngine } from "../src/table-engine.js";
@@ -23,6 +24,8 @@ const OUTCOME_TEXT: Record<string, string> = {
   push: "Push",
   dealer_win: "Dealer wins",
   player_bust: "Bust",
+  player_forfeit: "Player forfeits",
+  dealer_forfeit: "Dealer forfeits — you win",
 };
 
 let staged = 0;
@@ -468,6 +471,3 @@ function clamp(n: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, n));
 }
 
-function esc(s: string): string {
-  return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-}

@@ -63,6 +63,16 @@ export function randomSalt(): string {
   return bytesToHex(randomBytes(32));
 }
 
+/** A uniform random integer in `0..max-1`, from the system's secure source. */
+export function randomInt(max: number): number {
+  // Discard the uneven tail, so every value is exactly as likely.
+  const limit = Math.floor(0x1_0000_0000 / max) * max;
+  for (;;) {
+    const n = new DataView(randomBytes(4).buffer).getUint32(0);
+    if (n < limit) return n % max;
+  }
+}
+
 /**
  * The exact bytes covered by a blob's signature: the whole blob minus the
  * signature field itself.
@@ -93,7 +103,15 @@ export function verifySignature(
   }
 }
 
+/** Verdicts by blob object: blobs are never changed once decoded. */
+const verdicts = new WeakMap<GameBlob, boolean>();
+
 /** Verify a blob's own signature against its declared author. */
 export function verifyBlobSignature(blob: GameBlob): boolean {
-  return verifySignature(blob.agentId, signingBytes(blob), blob.signature);
+  let ok = verdicts.get(blob);
+  if (ok === undefined) {
+    ok = verifySignature(blob.agentId, signingBytes(blob), blob.signature);
+    verdicts.set(blob, ok);
+  }
+  return ok;
 }

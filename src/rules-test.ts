@@ -4,9 +4,14 @@
  *   npm run test:rules
  */
 
+import assert from "node:assert/strict";
 import { generateKeyPairSync, sign as edSign } from "node:crypto";
 import type { GameBlob, Unsigned } from "./blob-types.js";
-import { randomSalt, signingBytes, verifyBlobSignature } from "./crypto.js";
+import { esc } from "../web/esc.js";
+import { networkKeyFor, nodeAccessHandler } from "./access.js";
+import { BlobGate, MAX_BLOBS_PER_ROUND } from "./blob-gate.js";
+import { ObservableBlobStore } from "./observable-blob-store.js";
+import { canonicalJson, randomInt, randomSalt, signingBytes, verifyBlobSignature } from "./crypto.js";
 import type { Card } from "./deck.js";
 import {
   canonicalDeck,
@@ -17,6 +22,7 @@ import {
   isLegalDeck,
   sameCard,
   settleRound,
+  shuffledDeck,
 } from "./deck.js";
 import {
   buildShoeTree,
@@ -548,15 +554,152 @@ function tableReplay(): void {
   }
 }
 
-function main(): void {
+// -------------------------------------------------- one decision, one answer
+
+function contradictions(): void {
+  // Player 10+6, dealer 10+7, and the next card (a king) busts the player.
+  const bustShoe = shoeWith([c("10", "C"), c("10", "D"), c("6", "C"), c("7", "D"), c("K", "C"), c("5", "C")]);
+  const winShoe = shoeWith([c("10", "C"), c("9", "D"), c("K", "C"), c("8", "D")]);
+  const t = openTable();
+  const view = (blobs: GameBlob[], dealerId: string | null = null) =>
+    buildTableState(GAME, t.player.agentId, blobs, dealerId);
+  const act = (round: number, step: number, action: PlayerAction["action"], timestamp: number) =>
+    t.player.sign<PlayerAction>({
+      type: "player_action", gameId: GAME, agentId: t.player.agentId, round, step, action, timestamp,
+    });
+  const bet = (round: number, amount: number, cutOffset: number, timestamp: number) =>
+    t.player.sign<Bet>({
+      type: "bet", gameId: GAME, agentId: t.player.agentId, round, amount, cutOffset, timestamp,
+    });
+  const leave = (who: Table["dealer"], afterRound: number) =>
+    who.sign<Leave>({ type: "leave", gameId: GAME, agentId: who.agentId, afterRound, timestamp: 2 });
+
+  const bust = [t.open, ...honestRound(t, { round: 0, shoe: bustShoe, salt: randomSalt(), bet: 20, actions: ["hit"] })];
+  const win = [t.open, ...honestRound(t, { round: 0, shoe: winShoe, salt: randomSalt(), bet: 20, actions: ["stand"] })];
+  check("a bust costs the bet", view(bust).balance === 480);
+
+  for (const timestamp of [2, 99_999]) {
+    const s = view([...bust, act(0, 0, "stand", timestamp)]);
+    check(`a second, different move dated ${timestamp} forfeits the player's chips`,
+      s.closed && s.balance === 0 && s.active?.outcome === "player_forfeit");
+  }
+  check("the same move twice is harmless", view([...bust, act(0, 0, "hit", 2)]).balance === 480);
+  check("a second, different bet forfeits the player's chips",
+    view([...bust, bet(0, 10, 0, 2)]).balance === 0 && view([...bust, bet(0, 20, 7, 2)]).balance === 0);
+  check("a bet that was never legal changes nothing", view([...bust, bet(0, 9_999, 0, 2)]).balance === 480);
+
+  // --- doubles
+  const three = view([t.open, ...honestRound(t, {
+    round: 0,
+    shoe: shoeWith([c("2", "C"), c("10", "D"), c("3", "C"), c("7", "D"), c("4", "C"), c("K", "C")]),
+    salt: randomSalt(), bet: 20, actions: ["hit", "double"],
+  })]);
+  check("a double on three cards is ignored",
+    three.active?.phase === "player_turn" && three.active.amountAtRisk === 20 && three.active.actionsSeen === 1);
+  const poor = openTable(30);
+  const broke = buildTableState(GAME, poor.player.agentId, [poor.open, ...honestRound(poor, {
+    round: 0, shoe: bustShoe, salt: randomSalt(), bet: 20, actions: ["double"],
+  })]);
+  check("a double the player cannot cover is ignored",
+    broke.active?.phase === "player_turn" && broke.active.amountAtRisk === 20 && !broke.active.doubled);
+  const doubled = view([t.open, ...honestRound(t, { round: 0, shoe: bustShoe, salt: randomSalt(), bet: 20, actions: ["double"] })]);
+  check("a legal double still doubles the loss", doubled.balance === 460 && doubled.issues.length === 0);
+
+  // --- the opening
+  const { signature: _s, ...terms } = t.open;
+  const rich = { ...terms, startingChips: 1_000_000, timestamp: 0 };
+  const byPlayer = t.player.sign<GameOpen>({ ...rich, agentId: t.player.agentId });
+  check("only the dealer it names can open a table",
+    view([...bust, byPlayer]).balance === 480 && !view([...bust, byPlayer]).closed);
+  const stranger = makeAgent();
+  const theirs = stranger.sign<GameOpen>({ ...rich, agentId: stranger.agentId, dealerId: stranger.agentId });
+  check("a stranger's opening is ignored once the dealer is known",
+    view([...bust, theirs], t.dealer.agentId).balance === 480);
+  const twice = view([...bust, t.dealer.sign<GameOpen>(rich)], t.dealer.agentId);
+  check("two different openings by the dealer void the table",
+    twice.closed && twice.rounds.length === 0 && twice.issues.some((i) => i.includes("CHEAT")));
+
+  // --- the dealer's own contradiction
+  const secondRoot = t.dealer.sign<ShoeCommit>({
+    type: "shoe_commit", gameId: GAME, agentId: t.dealer.agentId, round: 0,
+    merkleRoot: shoeRoot(bustShoe, randomSalt()), deckCount: 52, timestamp: 2,
+  });
+  check("a dealer cannot undo a win by sealing a second shoe", view([...win, secondRoot]).balance === 540);
+
+  // --- leaving, rounds, and results
+  const second = honestRound(t, { round: 1, shoe: bustShoe, salt: randomSalt(), bet: 50, actions: ["hit"] });
+  const both = [...win, ...second];
+  check("two rounds add up", view(both).balance === 470);
+  check("a leave naming an earlier round does not undo the later one",
+    view([...both, leave(t.player, 0)]).balance === 470 && view([...both, leave(t.dealer, 0)]).balance === 470);
+  check("a leave naming the last round still closes the table", view([...both, leave(t.player, 1)]).closed);
+  const far = t.dealer.sign<ShoeCommit>({
+    type: "shoe_commit", gameId: GAME, agentId: t.dealer.agentId, round: Number.MAX_SAFE_INTEGER,
+    merkleRoot: "00".repeat(32), deckCount: 52, timestamp: 3,
+  });
+  check("a commitment past a gap is not replayed", view([...bust, far]).round === 0);
+  const lie = t.dealer.sign<RoundResult>({
+    type: "round_result", gameId: GAME, agentId: t.dealer.agentId, round: 0,
+    outcome: "dealer_win", playerTotal: 1, dealerTotal: 2, delta: -20, timestamp: 99_999,
+  });
+  check("a false result is reported even when dated after the true one",
+    view([...win, lie]).issues.some((i) => i.includes("replay says")));
+
+  // --- a seat that lost its own moves in a restart
+  const forgot = view(bust.filter((b) => b.type !== "player_action"));
+  check("a player is not asked again for a move the dealer has answered",
+    forgot.active?.phase === "player_turn" && !forgot.active.needsPlayerDecision);
+}
+
+// --------------------------------------------------- the edges of the network
+
+async function edges(): Promise<void> {
+  const key = networkKeyFor(GAME);
+  const admit = nodeAccessHandler(key, ["/ip4/127.0.0.1/tcp/1/p2p/12D3Relay"]);
+  const none = new Uint8Array(0);
+  check("the game key gets a peer in", await admit("12D3Someone", key));
+  check("a peer without it is refused",
+    !(await admit("12D3Someone", none)) && !(await admit("12D3Someone", networkKeyFor("other"))));
+  check("the relay this node chose needs no key", await admit("12D3Relay", none));
+
+  const agent = makeAgent();
+  const blob = (n: number, over: Partial<Leave> = {}) => {
+    const signed = agent.sign<Leave>({
+      type: "leave", gameId: GAME, agentId: agent.agentId, afterRound: 0, timestamp: n,
+    });
+    return new TextEncoder().encode(canonicalJson({ ...signed, ...over }));
+  };
+  const store = new ObservableBlobStore(new BlobGate(GAME));
+  check("an unsigned change is not stored", store.accept(blob(1, { timestamp: 2 }), agent.agentId, 1) === null);
+  check("a blob from another author is not stored", store.accept(blob(1), makeAgent().agentId, 1) === null);
+  check("an oversized blob is not stored", store.accept(new Uint8Array(100_000), agent.agentId, 1) === null);
+  let stored = 0;
+  for (let i = 0; i < MAX_BLOBS_PER_ROUND + 20; i++) {
+    if (store.accept(blob(i), agent.agentId, i + 1) !== null) stored++;
+  }
+  check("one author can store only so much per round", stored === MAX_BLOBS_PER_ROUND);
+  check("a stored blob offered again uses no more of that", store.accept(blob(0), agent.agentId, 1) !== null);
+
+  const page = esc(`<img src=x onerror="a('b')">&`);
+  check("text placed in a page is inert", !/[<>"']/.test(page) && page.endsWith("&amp;"));
+
+  check("a shuffle is a whole deck", isLegalDeck(shuffledDeck()));
+  const seen = new Set(Array.from({ length: 2_000 }, () => randomInt(52)));
+  assert(Math.min(...seen) >= 0 && Math.max(...seen) < 52);
+  check("random integers cover their range", seen.size === 52);
+}
+
+async function main(): Promise<void> {
   console.log("\nblackjack rules test\n");
   deckRules();
   commitment();
   tableReplay();
+  contradictions();
+  await edges();
   console.log(
     failures === 0 ? "\nall rules checks passed\n" : `\n${failures} rules check(s) failed\n`,
   );
   process.exit(failures === 0 ? 0 : 1);
 }
 
-main();
+await main();

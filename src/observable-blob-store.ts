@@ -9,13 +9,19 @@
  * one place that sees every blob, local or remote, exactly once.
  */
 
-import type { AgentId, Hash, IDataDistributionPolicy } from "@peerkit/api";
+import type { AgentId, Hash } from "@peerkit/api";
 import type {
   Blob,
   IAuthoredDataSyncStore,
   StoredBlob,
 } from "@peerkit/api/authored-data";
 import { MemoryBlobStore } from "@peerkit/data-store";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import { MAX_BLOB_BYTES, type BlobGate } from "./blob-gate.js";
+import { sha256Bytes } from "./crypto.js";
+
+/** Refused blobs remembered, so a peer re-offering one costs only a hash. */
+const MAX_REFUSED = 50_000;
 
 export type BlobListener = (entry: StoredBlob) => void;
 
@@ -24,9 +30,11 @@ export class ObservableBlobStore implements IAuthoredDataSyncStore {
   private readonly listeners = new Set<BlobListener>();
   /** Hashes already reported, so pull re-deliveries do not double-fire. */
   private readonly seen = new Set<string>();
+  private readonly admitted = new Set<string>();
+  private readonly refused = new Set<string>();
 
-  constructor(policy?: IDataDistributionPolicy, maxBlobSize?: number) {
-    this.inner = new MemoryBlobStore(policy, maxBlobSize);
+  constructor(private readonly gate: BlobGate) {
+    this.inner = new MemoryBlobStore(undefined, MAX_BLOB_BYTES);
   }
 
   /** Subscribe to every blob entering the store. Returns an unsubscribe fn. */
@@ -42,11 +50,25 @@ export class ObservableBlobStore implements IAuthoredDataSyncStore {
   }
 
   accept(blob: Blob, author: AgentId, authoredAt: number): Hash | null {
+    if (!this.admits(blob, author)) return null;
     const hash = this.inner.accept(blob, author, authoredAt);
-    // A null hash means the distribution policy declined the blob or it was
-    // oversized; nothing was stored, so nothing is reported.
     if (hash !== null) this.report(hash, blob, author);
     return hash;
+  }
+
+  /** The gate counts each blob it lets in, so ask it about a blob only once. */
+  private admits(blob: Blob, author: AgentId): boolean {
+    if (blob.byteLength > MAX_BLOB_BYTES) return false;
+    const key = `${author}:${bytesToHex(sha256Bytes(blob))}`;
+    if (this.admitted.has(key)) return true;
+    if (this.refused.has(key)) return false;
+    if (this.gate.admit(blob, author)) {
+      this.admitted.add(key);
+      return true;
+    }
+    if (this.refused.size >= MAX_REFUSED) this.refused.clear();
+    this.refused.add(key);
+    return false;
   }
 
   private report(hash: Hash, blob: Blob, author: AgentId): void {

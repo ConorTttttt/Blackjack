@@ -17,6 +17,10 @@
  *    This is what a per-card proof cannot show: an illegal shoe composition, or
  *    a card quietly dealt from the wrong place that happened to carry a valid
  *    proof for that wrong place.
+ *
+ * A blob's timestamp is only its author's claim, so nothing here is decided by
+ * it. A seat that signs two different versions of one decision has cheated, and
+ * loses more than taking the decision back could ever save.
  */
 
 import type {
@@ -69,6 +73,9 @@ export type RoundPhase =
   | "awaiting_result"
   | "settled";
 
+/** How a round ended: on the cards, or because one seat contradicted itself. */
+export type RoundOutcome = Outcome | "player_forfeit" | "dealer_forfeit";
+
 export type RoundView = {
   round: number;
   phase: RoundPhase;
@@ -83,7 +90,7 @@ export type RoundView = {
   playerTotal: number;
   dealerTotal: number;
   /** Recomputed settlement — the source of truth, not the dealer's report. */
-  outcome: Outcome | null;
+  outcome: RoundOutcome | null;
   delta: number | null;
   reportedResult: RoundResult | null;
   shoeRevealed: boolean;
@@ -144,13 +151,15 @@ export function decodeBlob(bytes: Uint8Array): GameBlob | null {
   }
 }
 
-const byTs = (a: { timestamp: number }, b: { timestamp: number }) =>
-  a.timestamp - b.timestamp;
-
+/**
+ * `dealerId` is the dealer the caller expects, if it knows: anyone on the
+ * network can sign a `game_open` naming themselves.
+ */
 export function buildTableState(
   gameId: string,
   myAgentId: string,
   allBlobs: unknown[],
+  dealerId: string | null = null,
 ): TableState {
   const issues: string[] = [];
 
@@ -166,13 +175,18 @@ export function buildTableState(
     blobs.push(candidate);
   }
 
-  // 2. The table is defined by the dealer's game_open. A second, different one
-  //    is a dispute, not a tie to break.
-  const opens = blobs.filter(isGameOpen).sort(byTs);
-  const open = opens[0] ?? null;
-  if (opens.length > 1 && !opens.every((o) => sameOpen(o, opens[0]!))) {
-    issues.push("CHEAT: more than one differing game_open; using the earliest");
-  }
+  // 2. The table is defined by the dealer's own game_open. A second, different
+  //    one leaves no agreed terms, so the table is void.
+  const opens = blobs.filter(isGameOpen).filter((o) => {
+    const genuine =
+      o.agentId === o.dealerId &&
+      o.dealerId !== o.playerId &&
+      (dealerId === null || o.dealerId === dealerId);
+    if (!genuine) issues.push(`ignored a game_open from ${short(o.agentId)}, who is not the dealer`);
+    return genuine;
+  });
+  const conflicting = opens.some((o) => !sameOpen(o, opens[0]!));
+  const open = conflicting ? null : (opens[0] ?? null);
 
   const base: TableState = {
     gameId,
@@ -196,6 +210,12 @@ export function buildTableState(
     issues,
   };
 
+  if (conflicting) {
+    issues.push("CHEAT: more than one differing game_open; the table is void");
+    base.closed = true;
+    base.closedReason = "the table was opened on conflicting terms";
+    base.phase = "closed";
+  }
   if (open === null) return base;
 
   base.role =
@@ -222,27 +242,26 @@ export function buildTableState(
   const reveals = forGame(blobs.filter(isShoeReveal)).filter((r) => r.agentId === dealer);
   const leaves = forGame(blobs.filter(isLeave));
 
-  const maxCommittedRound = commits.reduce((m, c) => Math.max(m, c.round), -1);
-  base.round = Math.max(0, maxCommittedRound);
+  // Rounds are played in order, so a commitment past a gap counts for nothing
+  // until the gap is filled.
+  const committed = new Set(commits.map((c) => c.round));
+  let lastRound = -1;
+  while (committed.has(lastRound + 1)) lastRound++;
+  base.round = Math.max(0, lastRound);
+  const inRound = byRound(commits, bets, deals, actions, results, reveals);
+  const lastBetRound = bets.reduce((m, b) => (b.round <= lastRound ? Math.max(m, b.round) : m), -1);
 
   // 4. Replay each committed round in order, threading the balance through.
   let balance = open.startingChips;
   let closedReason: string | null = null;
 
-  for (let r = 0; r <= maxCommittedRound && closedReason === null; r++) {
+  for (let r = 0; r <= lastRound && closedReason === null; r++) {
     const view = replayRound({
       round: r,
-      dealer,
-      player,
       minBet: open.minBet,
       maxBet: open.maxBet,
       balanceBefore: balance,
-      commits: commits.filter((c) => c.round === r),
-      bet: earliest(bets.filter((b) => b.round === r)),
-      deals: deals.filter((d) => d.round === r),
-      actions: actions.filter((a) => a.round === r),
-      result: earliest(results.filter((x) => x.round === r)),
-      reveal: earliest(reveals.filter((x) => x.round === r)),
+      ...inRound(r),
       issues,
     });
     base.rounds.push(view);
@@ -250,8 +269,12 @@ export function buildTableState(
 
     if (view.phase === "settled") {
       balance += view.delta ?? 0;
-      const leftHere = leaves.find((l) => l.afterRound === r);
-      if (leftHere) {
+      // Nobody has left a table where a later round was bet on; otherwise a
+      // leave dated back to a better balance would undo every loss since.
+      const leftHere = lastBetRound > r ? undefined : leaves.find((l) => l.afterRound === r);
+      if (view.outcome === "player_forfeit") {
+        closedReason = `player contradicted their own move in round ${r} and forfeits their chips`;
+      } else if (leftHere) {
         closedReason = `${short(leftHere.agentId)} left the table after round ${r}`;
       } else if (balance < open.minBet) {
         closedReason = `player is out of chips (${balance} < min bet ${open.minBet})`;
@@ -286,21 +309,48 @@ export function buildTableState(
   return base;
 }
 
-type RoundCtx = {
+type RoundBlobs = {
+  commits: ShoeCommit[];
+  bets: Bet[];
+  deals: Deal[];
+  actions: PlayerAction[];
+  results: RoundResult[];
+  reveals: ShoeReveal[];
+};
+
+type RoundCtx = RoundBlobs & {
   round: number;
-  dealer: string;
-  player: string;
   minBet: number;
   maxBet: number;
   balanceBefore: number;
-  commits: ShoeCommit[];
-  bet: Bet | undefined;
-  deals: Deal[];
-  actions: PlayerAction[];
-  result: RoundResult | undefined;
-  reveal: ShoeReveal | undefined;
   issues: string[];
 };
+
+/** Index each kind of blob by round, once, rather than scan them per round. */
+function byRound(
+  commits: ShoeCommit[],
+  bets: Bet[],
+  deals: Deal[],
+  actions: PlayerAction[],
+  results: RoundResult[],
+  reveals: ShoeReveal[],
+): (round: number) => RoundBlobs {
+  const index = <T extends { round: number }>(list: T[]) => {
+    const map = new Map<number, T[]>();
+    for (const b of list) {
+      const held = map.get(b.round);
+      if (held) held.push(b);
+      else map.set(b.round, [b]);
+    }
+    return (round: number) => map.get(round) ?? [];
+  };
+  const [c, b, d, a, x, v] = [
+    index(commits), index(bets), index(deals), index(actions), index(results), index(reveals),
+  ];
+  return (r) => ({
+    commits: c(r), bets: b(r), deals: d(r), actions: a(r), results: x(r), reveals: v(r),
+  });
+}
 
 function replayRound(ctx: RoundCtx): RoundView {
   const { round, issues } = ctx;
@@ -327,13 +377,26 @@ function replayRound(ctx: RoundCtx): RoundView {
   };
 
   // --- commitment ---------------------------------------------------------
-  const distinctRoots = [...new Set(ctx.commits.map((c) => c.merkleRoot))];
-  if (distinctRoots.length === 0) return empty;
-  if (distinctRoots.length > 1) {
-    issues.push(`CHEAT: dealer published ${distinctRoots.length} shoe commitments for round ${round}`);
-    return empty;
+  const distinctRoots = new Set(ctx.commits.map((c) => `${c.merkleRoot}:${c.deckCount}`));
+  const commit = ctx.commits[0];
+  if (!commit) return empty;
+  if (distinctRoots.size > 1) {
+    issues.push(`CHEAT: dealer published ${distinctRoots.size} shoe commitments for round ${round}`);
+    const staked = legalBets(ctx, DECK_SIZE);
+    if (staked.length === 0) return empty;
+    // Twice the stake is the most any hand could have paid.
+    const amount = Math.max(...staked.map((b) => b.amount));
+    return {
+      ...empty,
+      phase: "settled",
+      bet: amount,
+      amountAtRisk: amount,
+      outcome: "dealer_forfeit",
+      delta: amount * 2,
+      shoeRevealed: ctx.reveals.length > 0,
+      auditClean: false,
+    };
   }
-  const commit = ctx.commits.slice().sort(byTs)[0]!;
   const root = commit.merkleRoot;
   const deckCount = commit.deckCount;
   empty.merkleRoot = root;
@@ -345,23 +408,16 @@ function replayRound(ctx: RoundCtx): RoundView {
   //     reveal exists, whatever phase the round reached. The per-card check
   //     against what was actually dealt happens once the deals are indexed.
   const compositionClean = auditRevealComposition(ctx, root, issues);
-  empty.shoeRevealed = ctx.reveal !== undefined;
+  empty.shoeRevealed = ctx.reveals.length > 0;
   empty.auditClean = compositionClean;
 
   // --- bet ---------------------------------------------------------------
-  if (!ctx.bet) return empty;
-  const bet = ctx.bet;
-  if (bet.amount < ctx.minBet || bet.amount > ctx.maxBet) {
-    issues.push(`round ${round}: bet ${bet.amount} is outside [${ctx.minBet}, ${ctx.maxBet}] (ignored)`);
-    return empty;
-  }
-  if (bet.amount > ctx.balanceBefore) {
-    issues.push(`round ${round}: bet ${bet.amount} exceeds the player's ${ctx.balanceBefore} chips (ignored)`);
-    return empty;
-  }
-  if (bet.cutOffset < 0 || bet.cutOffset >= deckCount) {
-    issues.push(`round ${round}: cut offset ${bet.cutOffset} is out of range (ignored)`);
-    return empty;
+  const bets = legalBets(ctx, deckCount);
+  const bet = bets[0];
+  if (!bet) return empty;
+  if (bets.some((b) => b.amount !== bet.amount || b.cutOffset !== bet.cutOffset)) {
+    issues.push(`CHEAT: player placed two different bets on round ${round}`);
+    return forfeitAll(empty, ctx);
   }
   const cut = bet.cutOffset;
   const view: RoundView = {
@@ -375,7 +431,7 @@ function replayRound(ctx: RoundCtx): RoundView {
   // --- deals: verify proofs and sealed positions, index the face-up cards -
   const faceUp = new Map<number, Card>();
   const seenSeq = new Set<number>();
-  for (const deal of ctx.deals.slice().sort((a, b) => a.seq - b.seq || a.timestamp - b.timestamp)) {
+  for (const deal of ctx.deals.slice().sort((a, b) => a.seq - b.seq)) {
     if (deal.card === undefined || deal.proof === undefined) continue; // face-down marker
     const expectIndex = (deal.seq + cut) % deckCount;
     if (deal.dealIndex !== expectIndex) {
@@ -409,56 +465,66 @@ function replayRound(ctx: RoundCtx): RoundView {
   const playerNatural = isBlackjack(playerCards);
 
   // --- player actions (gap-free prefix by step) ---------------------------
-  const orderedActions: PlayerAction[] = [];
-  {
-    const byStep = new Map<number, PlayerAction>();
-    for (const a of ctx.actions.slice().sort(byTs)) {
-      if (!byStep.has(a.step)) byStep.set(a.step, a);
-    }
-    for (let s = 0; byStep.has(s); s++) orderedActions.push(byStep.get(s)!);
-  }
-
   let nextSeq = OPENING_DEALS; // player hits draw seq 4,5,6,...
   let doubled = false;
   let playerDone = playerNatural;
   let waitingOnPlayerCard = false;
 
-  for (const act of orderedActions) {
-    if (playerDone) {
-      issues.push(`round ${round}: player acted ("${act.action}") after their turn was over (ignored)`);
-      break;
+  let step = 0;
+  for (; !playerDone; step++) {
+    const canDouble = playerCards.length === 2 && bet.amount * 2 <= ctx.balanceBefore;
+    const chosen = new Set<PlayerAction["action"]>();
+    for (const a of ctx.actions) {
+      if (a.step !== step) continue;
+      if (a.action === "double" && !canDouble) {
+        issues.push(`round ${round}: player may not double here (ignored)`);
+        continue;
+      }
+      chosen.add(a.action);
     }
-    if (act.action === "stand") {
+    if (chosen.size > 1) {
+      issues.push(`CHEAT: player signed two different moves for step ${step} of round ${round}`);
+      return forfeitAll(view, ctx);
+    }
+    const [action] = chosen;
+    if (action === undefined) break;
+    if (action === "stand") {
       playerDone = true;
-      break;
+      continue;
     }
     // hit or double: consume the next card
     const c = at(nextSeq);
     if (!c) {
       waitingOnPlayerCard = true;
+      step++;
       break;
     }
     playerCards.push(c);
     nextSeq++;
-    if (act.action === "double") {
+    if (action === "double") {
       doubled = true;
       view.amountAtRisk = bet.amount * 2;
       playerDone = true;
-      break;
-    }
-    if (handValue(playerCards).bust) {
+    } else if (handValue(playerCards).bust) {
       playerDone = true;
-      break;
     }
+  }
+  if (playerDone && ctx.actions.some((a) => a.step >= step)) {
+    issues.push(`round ${round}: player acted after their turn was over (ignored)`);
   }
 
   view.playerCards = playerCards;
   view.doubled = doubled;
   view.playerTotal = handValue(playerCards).total;
-  view.actionsSeen = orderedActions.length;
+  view.actionsSeen = step;
 
   if (waitingOnPlayerCard) return { ...view, phase: "player_turn", needsPlayerDecision: false };
-  if (!playerDone) return { ...view, phase: "player_turn", needsPlayerDecision: true };
+  if (!playerDone) {
+    // A card past this point means the dealer has answered a move we do not
+    // hold (this seat restarted): deciding again would contradict it.
+    const answered = faceUp.has(nextSeq) || faceUp.has(SEQ_DEALER_HOLE);
+    return { ...view, phase: "player_turn", needsPlayerDecision: !answered };
+  }
 
   // --- dealer turn -------------------------------------------------------
   const hole = at(SEQ_DEALER_HOLE);
@@ -498,18 +564,20 @@ function replayRound(ctx: RoundCtx): RoundView {
 
   if (compositionClean) auditDealtAgainstReveal(ctx, faceUp, view, issues);
 
-  if (!ctx.result) {
+  if (ctx.results.length === 0) {
     return { ...view, phase: "awaiting_result" };
   }
 
-  const rr = ctx.result;
-  view.reportedResult = rr;
-  const mismatch =
-    rr.outcome !== settlement.outcome ||
-    rr.delta !== settlement.delta ||
-    rr.playerTotal !== settlement.playerTotal ||
-    rr.dealerTotal !== settlement.dealerTotal;
-  if (mismatch) {
+  view.reportedResult = ctx.results[0]!;
+  for (const rr of ctx.results) {
+    if (
+      rr.outcome === settlement.outcome &&
+      rr.delta === settlement.delta &&
+      rr.playerTotal === settlement.playerTotal &&
+      rr.dealerTotal === settlement.dealerTotal
+    ) {
+      continue;
+    }
     issues.push(
       `CHEAT: round ${round}: dealer reported ${rr.outcome} (${signed(rr.delta)}), ` +
         `replay says ${settlement.outcome} (${signed(settlement.delta)})`,
@@ -523,19 +591,45 @@ function replayRound(ctx: RoundCtx): RoundView {
   return view;
 }
 
+/** The player's bets on this round that they were allowed to make. */
+function legalBets(ctx: RoundCtx, deckCount: number): Bet[] {
+  const { round, issues } = ctx;
+  return ctx.bets.filter((bet) => {
+    if (bet.amount < ctx.minBet || bet.amount > ctx.maxBet) {
+      issues.push(`round ${round}: bet ${bet.amount} is outside [${ctx.minBet}, ${ctx.maxBet}] (ignored)`);
+    } else if (bet.amount > ctx.balanceBefore) {
+      issues.push(`round ${round}: bet ${bet.amount} exceeds the player's ${ctx.balanceBefore} chips (ignored)`);
+    } else if (bet.cutOffset >= deckCount) {
+      issues.push(`round ${round}: cut offset ${bet.cutOffset} is out of range (ignored)`);
+    } else {
+      return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * The player signed two versions of one decision. Only losing every chip makes
+ * that worthless: a smaller penalty could still beat the losses it wipes out
+ * in this round or, by changing the balance, in later ones.
+ */
+function forfeitAll(view: RoundView, ctx: RoundCtx): RoundView {
+  return { ...view, phase: "settled", outcome: "player_forfeit", delta: -ctx.balanceBefore };
+}
+
 /** Root rebuild + legal-52-card-deck check. Returns whether it is clean. */
 function auditRevealComposition(ctx: RoundCtx, root: string, issues: string[]): boolean {
-  if (!ctx.reveal) return true;
-  const { cards, salt } = ctx.reveal;
-  if (!revealMatchesRoot(cards, salt, root)) {
-    issues.push(`CHEAT: round ${ctx.round} shoe reveal does not match the commitment`);
-    return false;
-  }
-  if (!isLegalDeck(cards)) {
-    issues.push(`CHEAT: round ${ctx.round} revealed shoe is not a legal 52-card deck`);
-    return false;
-  }
-  return true;
+  return ctx.reveals.every(({ cards, salt }) => {
+    if (!revealMatchesRoot(cards, salt, root)) {
+      issues.push(`CHEAT: round ${ctx.round} shoe reveal does not match the commitment`);
+      return false;
+    }
+    if (!isLegalDeck(cards)) {
+      issues.push(`CHEAT: round ${ctx.round} revealed shoe is not a legal 52-card deck`);
+      return false;
+    }
+    return true;
+  });
 }
 
 /** Every face-up card dealt must be the one the revealed shoe holds at its index. */
@@ -545,8 +639,9 @@ function auditDealtAgainstReveal(
   view: RoundView,
   issues: string[],
 ): void {
-  if (!ctx.reveal) return;
-  const { cards } = ctx.reveal;
+  // Every reveal rebuilt the root, so they all hold the same cards.
+  const cards = ctx.reveals[0]?.cards;
+  if (!cards) return;
   for (const [seq, card] of faceUp) {
     const sealed = cards[(seq + (view.cutOffset ?? 0)) % cards.length];
     if (!sealed || !sameCard(sealed, card)) {
@@ -556,10 +651,6 @@ function auditDealtAgainstReveal(
       view.auditClean = false;
     }
   }
-}
-
-function earliest<T extends { timestamp: number }>(list: T[]): T | undefined {
-  return list.slice().sort((a, b) => a.timestamp - b.timestamp)[0];
 }
 
 function sameOpen(a: GameOpen, b: GameOpen): boolean {

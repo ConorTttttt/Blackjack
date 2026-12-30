@@ -17,10 +17,10 @@ import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { PeerkitRelayBuilder } from "@peerkit/peerkit";
 import { localDevRelayListenAddr } from "@peerkit/transport-libp2p";
+import { networkKeyFor } from "./access.js";
 import {
   RELAY_ACCESS_BYTES,
   configureLogging,
-  networkKeyFor,
   relayAccessHandler,
 } from "./peerkit-client.js";
 import { parseArgs, parseLogLevel } from "./args.js";

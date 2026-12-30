@@ -10,6 +10,7 @@
 import { parseLogLevel } from "../src/args.js";
 import { TableEngine } from "../src/table-engine.js";
 import { BrowserTableClient } from "./table-client.js";
+import { esc } from "./esc.js";
 import { mountUI } from "./ui.js";
 
 const app = document.getElementById("app")!;
@@ -90,8 +91,8 @@ function renderSetup(): void {
       Start a relay and a dealer in a terminal, then paste the relay address the
       relay printed:
     </p>
-    <pre class="text-[11px] bg-surface-container rounded-lg p-3 overflow-x-auto text-on-surface-variant">npm run relay -- --game ${gameId}
-npm run deal  -- --game ${gameId} --profile house</pre>
+    <pre class="text-[11px] bg-surface-container rounded-lg p-3 overflow-x-auto text-on-surface-variant">npm run relay -- --game ${esc(gameId)}
+npm run deal  -- --game ${esc(gameId)} --profile house</pre>
     <input id="relay-in" placeholder="/ip4/127.0.0.1/udp/9000/webrtc-direct/certhash/…/p2p/…"
       class="w-full px-3 py-2 rounded-lg bg-surface-container border border-outline-variant/50 text-sm outline-none focus:border-primary" />
     <button id="relay-go" class="px-5 py-2.5 rounded-xl bg-secondary text-on-secondary font-bold uppercase tracking-wider text-sm">
@@ -114,7 +115,7 @@ function renderConnecting(): void {
       <span class="text-sm">Connecting to the relay and dealer…</span>
     </div>
     <p class="text-[11px] text-on-surface-variant/70">
-      Game <code class="text-primary">${gameId}</code>. This needs a running relay and a dealer seat.
+      Game <code class="text-primary">${esc(gameId)}</code>. This needs a running relay and a dealer seat.
     </p>
   `);
 }
@@ -125,12 +126,16 @@ function renderError(err: unknown): void {
       <span class="material-symbols-outlined">error</span>
       <span class="text-sm font-semibold">Could not join the table</span>
     </div>
-    <pre class="text-[11px] bg-surface-container rounded-lg p-3 overflow-x-auto text-error">${String(
-      (err as Error)?.message ?? err,
-    ).replace(/[<>&]/g, "")}</pre>
-    <button onclick="localStorage.removeItem('${relayKey}');location.search='?game=${gameId}'"
+    <pre class="text-[11px] bg-surface-container rounded-lg p-3 overflow-x-auto text-error">${esc(
+      String((err as Error)?.message ?? err),
+    )}</pre>
+    <button id="relay-reset"
       class="px-5 py-2.5 rounded-xl bg-surface-container text-on-surface font-bold uppercase tracking-wider text-sm">
       Reset relay address
     </button>
   `);
+  document.getElementById("relay-reset")!.addEventListener("click", () => {
+    localStorage.removeItem(relayKey);
+    location.search = `?game=${encodeURIComponent(gameId)}`;
+  });
 }

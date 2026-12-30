@@ -24,7 +24,9 @@ import {
   FullReplicationPolicy,
 } from "@peerkit/authored-data-pull";
 import type { GameBlob, Unsigned } from "./blob-types.js";
-import { canonicalJson, sha256Bytes, signingBytes } from "./crypto.js";
+import { bytesEqual, networkKeyFor, nodeAccessHandler } from "./access.js";
+import { BlobGate } from "./blob-gate.js";
+import { canonicalJson, signingBytes } from "./crypto.js";
 import { decodeBlob } from "./game-state.js";
 import { ObservableBlobStore } from "./observable-blob-store.js";
 
@@ -36,27 +38,10 @@ export type ClientOptions = {
   logLevel?: LogLevel | "silent";
 };
 
-/**
- * The shared secret that closes the network. Peers that cannot present the
- * same bytes are rejected during the `/peerkit/access/v1` handshake.
- */
-export function networkKeyFor(gameId: string): Uint8Array {
-  return sha256Bytes(new TextEncoder().encode(`blackjack:${gameId}`));
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  return a.length === b.length && Buffer.from(a).equals(Buffer.from(b));
-}
-
 const AGENT_KEY_LEN = 32;
 
 /** What the relay presents during the handshake — deliberately short. */
 export const RELAY_ACCESS_BYTES = new TextEncoder().encode("peerkit-relay");
-
-export function nodeAccessHandler(gameKey: Uint8Array) {
-  return async (_nodeId: string, bytes: Uint8Array): Promise<boolean> =>
-    bytes.length === 0 || bytesEqual(bytes, gameKey);
-}
 
 export function relayAccessHandler(gameKey: Uint8Array) {
   return async (_nodeId: string, bytes: Uint8Array): Promise<boolean> =>
@@ -109,7 +94,7 @@ export class TableClient {
     await mkdir(dirname(options.keyPath), { recursive: true });
 
     const accessBytes = networkKeyFor(options.gameId);
-    const store = new ObservableBlobStore(new FullReplicationPolicy());
+    const store = new ObservableBlobStore(new BlobGate(options.gameId));
     const push = new AuthoredDataPush(store);
     const sync = new AuthoredDataSync(
       store,
@@ -121,7 +106,7 @@ export class TableClient {
 
     const node = await new PeerkitNodeBuilder({
       agentKeyStore: new FileAgentKeyStore(options.keyPath),
-      networkAccessHandler: nodeAccessHandler(accessBytes),
+      networkAccessHandler: nodeAccessHandler(accessBytes, options.relays),
       messageHandler: async () => {},
     })
       .withNetworkAccessBytes(accessBytes)
