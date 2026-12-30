@@ -9,10 +9,12 @@ ROOT="$(cd .. && pwd)"
 
 echo "› zomes -> wasm"
 RUSTFLAGS='--cfg getrandom_backend="custom"' \
-  cargo build --release --target wasm32-unknown-unknown -p table_integrity -p table
+  cargo build --release --target wasm32-unknown-unknown -p table_integrity -p table \
+  -p coup_integrity -p coup
 
 echo "› pack dna + happ"
 hc dna pack dnas/table/workdir
+hc dna pack dnas/coup/workdir
 hc app pack workdir --recursive
 
 echo "› build + zip the UI"

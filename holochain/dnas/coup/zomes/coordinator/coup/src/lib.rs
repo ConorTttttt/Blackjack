@@ -1,0 +1,651 @@
+//! Coordinator zome for the coup DNA (Dragon Tiger and Baccarat): the mechanical
+//! duties of each seat, and one answer to "what is the state of this round?".
+//!
+//! The dealer's app loops `dealer_advance`, a player's loops `player_advance`,
+//! and people only bet.
+
+use hdk::prelude::*;
+
+use blackjack_core::{seed_hash, shoe_root, shuffle_with_seed};
+use coup_core::{Coup, Game, Outcome, Side};
+use coup_integrity::*;
+
+mod lobby;
+
+// ------------------------------------------------------------------ records
+
+fn guest_err(msg: impl Into<String>) -> WasmError {
+    wasm_error!(WasmErrorInner::Guest(msg.into()))
+}
+
+fn table_seats() -> ExternResult<Seats> {
+    seats()?.ok_or_else(|| guest_err("this is the lobby; find a table first"))
+}
+
+fn me() -> ExternResult<AgentPubKey> {
+    Ok(agent_info()?.agent_initial_pubkey)
+}
+
+fn seed32() -> ExternResult<[u8; 32]> {
+    let mut out = [0u8; 32];
+    out.copy_from_slice(random_bytes(32)?.as_ref());
+    Ok(out)
+}
+
+/// Publish an entry and index it under its round.
+fn publish(round: u32, entry: EntryTypes) -> ExternResult<ActionHash> {
+    let ah = create_entry(entry)?;
+    create_link(round_anchor(round)?, ah.clone(), LinkTypes::RoundToEntry, ())?;
+    Ok(ah)
+}
+
+fn app_entry<T: GameEntry>(record: &Record) -> Option<T> {
+    game_entry(record).and_then(T::pick)
+}
+
+fn fetch_app_entry<T: GameEntry>(hash: &ActionHash) -> ExternResult<T> {
+    let record = get(hash.clone(), GetOptions::network())?
+        .ok_or_else(|| guest_err("referenced record not found"))?;
+    app_entry(&record).ok_or_else(|| guest_err("referenced record is not the expected entry type"))
+}
+
+/// My own entries of type `T`, oldest first.
+fn my_entries<T: GameEntry>(unit: UnitEntryTypes) -> ExternResult<Vec<(Record, T)>> {
+    let records = query(
+        ChainQueryFilter::new()
+            .entry_type(unit.try_into()?)
+            .include_entries(true),
+    )?;
+    Ok(records
+        .into_iter()
+        .filter_map(|r| app_entry::<T>(&r).map(|e| (r, e)))
+        .collect())
+}
+
+/// Everything this conductor can find for one round.
+struct Book(Vec<Record>);
+
+struct Found<T> {
+    hash: ActionHash,
+    author: AgentPubKey,
+    at: Timestamp,
+    chain_seq: u32,
+    entry: T,
+}
+
+impl Book {
+    fn load(round: u32) -> ExternResult<Self> {
+        let links = get_links(
+            LinkQuery::try_new(round_anchor(round)?, LinkTypes::RoundToEntry)?,
+            GetStrategy::Network,
+        )?;
+        let mut out: Vec<Record> = Vec::new();
+        for l in links {
+            let Some(ah) = l.target.into_action_hash() else {
+                continue;
+            };
+            if out.iter().any(|r| *r.action_address() == ah) {
+                continue;
+            }
+            if let Some(r) = get(ah, GetOptions::network())? {
+                if record_round(&r) == Some(round) {
+                    out.push(r);
+                }
+            }
+        }
+        Ok(Book(out))
+    }
+
+    fn all<T: GameEntry>(&self) -> impl Iterator<Item = Found<T>> + '_ {
+        self.0.iter().filter_map(|r| {
+            Some(Found {
+                hash: r.action_address().clone(),
+                author: r.action().author().clone(),
+                at: r.action().timestamp(),
+                chain_seq: r.action().action_seq(),
+                entry: app_entry::<T>(r)?,
+            })
+        })
+    }
+
+    /// The entry that stands when its author published several: the first on
+    /// their own chain, so gossip order cannot matter and nobody can revise.
+    fn first<T: GameEntry>(&self, wanted: impl Fn(&Found<T>) -> bool) -> Option<Found<T>> {
+        self.all::<T>().filter(wanted).min_by_key(|f| f.chain_seq)
+    }
+}
+
+// -------------------------------------------------------- state of a round
+
+/// How far ahead of this conductor's clock an entry may be dated. Nothing in
+/// Holochain stops an agent future-dating its chain to fake having waited.
+const CLOCK_SKEW_MICROS: i64 = 60_000_000;
+
+/// One round as this conductor knows it.
+struct Table {
+    seats: Seats,
+    book: Book,
+    commit: Option<Found<ShoeCommit>>,
+    open: Option<Found<RoundOpen>>,
+}
+
+impl Table {
+    fn load(round: u32) -> ExternResult<Self> {
+        let seats = table_seats()?;
+        let book = Book::load(round)?;
+        // `validate` lets only the dealer author these.
+        let commit = book.first::<ShoeCommit>(|_| true);
+        let open = commit
+            .as_ref()
+            .and_then(|c| book.first::<RoundOpen>(|o| o.entry.commit == c.hash));
+        Ok(Table {
+            seats,
+            book,
+            commit,
+            open,
+        })
+    }
+
+    /// Each player's standing bet on this round's deck, in seat order.
+    fn bets(&self) -> Vec<Found<Bet>> {
+        let Some(commit) = &self.commit else {
+            return Vec::new();
+        };
+        self.seats
+            .players
+            .iter()
+            .filter_map(|p| {
+                self.book
+                    .first::<Bet>(|b| b.author == *p && b.entry.commit == commit.hash)
+            })
+            .collect()
+    }
+
+    /// Seeds revealed for the opened round, in the order its bets are listed.
+    fn seeds(&self) -> Vec<Found<SeedReveal>> {
+        let Some(open) = &self.open else {
+            return Vec::new();
+        };
+        open.entry
+            .bets
+            .iter()
+            .filter_map(|b| {
+                self.book
+                    .first::<SeedReveal>(|r| r.entry.open == open.hash && r.entry.bet == *b)
+            })
+            .collect()
+    }
+
+    fn judge(&self) -> ExternResult<Judgement> {
+        let Some(open) = &self.open else {
+            return Ok(Judgement::Open);
+        };
+        // Validation cannot see what an entry leaves out, but whoever holds a
+        // seed that was opened in time can.
+        let deadline = seed_deadline(&self.seats, open.at);
+        let seeds = self.seeds();
+        let ignores_a_seed = |used: &[ActionHash]| {
+            seeds
+                .iter()
+                .any(|r| r.at <= deadline && !used.contains(&r.hash))
+        };
+        let now = sys_time()?.as_micros();
+        let dated_ahead = |at: Timestamp| at.as_micros() > now.saturating_add(CLOCK_SKEW_MICROS);
+
+        let deal = self
+            .book
+            .first::<Deal>(|d| d.entry.open == open.hash)
+            .filter(|d| !dated_ahead(d.at));
+        // A claim that hides a seed is just wrong; anyone can make a proper one.
+        let claim = self
+            .book
+            .all::<Claim>()
+            .filter(|c| c.entry.open == open.hash)
+            .filter(|c| !dated_ahead(c.at) && !ignores_a_seed(&c.entry.reveals))
+            .min_by_key(|c| (c.at, c.hash.clone()));
+
+        // Whichever came first stands: a late deal is still the true result, but
+        // not once somebody has collected, nor the other way round.
+        match (deal, claim) {
+            (Some(d), c) if c.as_ref().map_or(true, |c| d.at <= c.at) => {
+                if ignores_a_seed(&d.entry.reveals) {
+                    return Ok(Judgement::Disputed);
+                }
+                // An error means evidence is still on its way; look again later.
+                Ok(match deal_result(self.seats.game, &d.entry) {
+                    Ok((coup, results)) => Judgement::Settled(Some(coup), results),
+                    Err(_) => Judgement::Open,
+                })
+            }
+            (_, Some(c)) => Ok(match claim_result(&self.seats, &c.entry) {
+                Ok((_, results)) => Judgement::Settled(None, results),
+                Err(_) => Judgement::Open,
+            }),
+            _ => Ok(Judgement::Open),
+        }
+    }
+
+    /// The claim that could be made if the dealer does nothing more.
+    fn claim(&self, round: u32) -> ExternResult<Claim> {
+        let open = self
+            .open
+            .as_ref()
+            .ok_or_else(|| guest_err("nothing is at stake in this round yet"))?;
+        Ok(Claim {
+            round,
+            open: open.hash.clone(),
+            reveals: self.seeds().into_iter().map(|r| r.hash).collect(),
+        })
+    }
+}
+
+enum Judgement {
+    Open,
+    Disputed,
+    /// With no coup if the dealer defaulted.
+    Settled(Option<Coup>, Vec<SettledBet>),
+}
+
+// ------------------------------------------------------------------ dealer
+
+/// How long the dealer waits for the rest of the table after the first bet.
+const BETTING_WINDOW_MICROS: i64 = 20_000_000;
+
+/// Extra patience before the dealer moves on without somebody, so that a seed
+/// opened in time but slow to arrive does not turn into a dispute.
+const GRACE_MICROS: i64 = 5_000_000;
+
+/// Shuffle a deck, keep it privately, publish only its root.
+fn commit_shoe(round: u32) -> ExternResult<ActionHash> {
+    let salt = seed32()?;
+    if my_entries::<ShoeCommit>(UnitEntryTypes::ShoeCommit)?
+        .iter()
+        .any(|(_, c)| c.round == round)
+    {
+        return Err(guest_err(format!("you already sealed a deck for round {round}")));
+    }
+    let cards = shuffle_with_seed(&salt);
+    let merkle_root = shoe_root(&cards, &salt);
+    create_entry(EntryTypes::SealedShoe(SealedShoe { round, cards, salt }))?;
+    publish(
+        round,
+        EntryTypes::ShoeCommit(ShoeCommit {
+            round,
+            merkle_root,
+            deck_count: 52,
+        }),
+    )
+}
+
+/// The private deck behind a root, so a stray extra one is never dealt from.
+fn sealed_shoe(root: &[u8; 32]) -> ExternResult<SealedShoe> {
+    my_entries::<SealedShoe>(UnitEntryTypes::SealedShoe)?
+        .into_iter()
+        .map(|(_, shoe)| shoe)
+        .find(|s| shoe_root(&s.cards, &s.salt) == *root)
+        .ok_or_else(|| guest_err("this is not a deck you sealed"))
+}
+
+/// What `dealer_advance` did on one call.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "snake_case", tag = "step")]
+pub enum DealerStep {
+    /// Sealed a fresh deck.
+    Committed,
+    /// Closed betting.
+    Opened,
+    /// Opened the deck, which settles the round.
+    Settled,
+    /// Nothing to do until a player acts.
+    WaitingOnPlayers,
+    /// Nothing left to do in this round.
+    Idle,
+}
+
+/// Do the single next thing the dealer owes. Every branch checks that it has
+/// not been done already, so a bot can call this on a timer with no bookkeeping:
+/// call again at once unless it returns `WaitingOnPlayers` or `Idle`.
+#[hdk_extern]
+pub fn dealer_advance(round: u32) -> ExternResult<DealerStep> {
+    let t = Table::load(round)?;
+    if t.seats.dealer != me()? {
+        return Ok(DealerStep::Idle);
+    }
+    let now = sys_time()?.as_micros();
+
+    let Some(commit) = &t.commit else {
+        commit_shoe(round)?;
+        return Ok(DealerStep::Committed);
+    };
+
+    let Some(open) = &t.open else {
+        let bets = t.bets();
+        let Some(first) = bets.iter().map(|b| b.at).min() else {
+            return Ok(DealerStep::WaitingOnPlayers);
+        };
+        let closes = first.as_micros().saturating_add(BETTING_WINDOW_MICROS);
+        if bets.len() < t.seats.players.len() && now < closes {
+            return Ok(DealerStep::WaitingOnPlayers);
+        }
+        publish(
+            round,
+            EntryTypes::RoundOpen(RoundOpen {
+                round,
+                commit: commit.hash.clone(),
+                bets: bets.into_iter().map(|b| b.hash).collect(),
+            }),
+        )?;
+        return Ok(DealerStep::Opened);
+    };
+
+    // One deal per round, even if this conductor cannot yet judge it.
+    let dealt = my_entries::<Deal>(UnitEntryTypes::Deal)?
+        .iter()
+        .any(|(_, d)| d.open == open.hash);
+    if dealt || !matches!(t.judge()?, Judgement::Open) {
+        return Ok(DealerStep::Idle);
+    }
+
+    let seeds = t.seeds();
+    let too_late = seed_deadline(&t.seats, open.at)
+        .as_micros()
+        .saturating_add(GRACE_MICROS);
+    if seeds.len() < open.entry.bets.len() && now < too_late {
+        return Ok(DealerStep::WaitingOnPlayers);
+    }
+    let shoe = sealed_shoe(&commit.entry.merkle_root)?;
+    publish(
+        round,
+        EntryTypes::Deal(Deal {
+            round,
+            open: open.hash.clone(),
+            reveals: seeds.into_iter().map(|r| r.hash).collect(),
+            cards: shoe.cards,
+            salt: shoe.salt,
+        }),
+    )?;
+    Ok(DealerStep::Settled)
+}
+
+// ----------------------------------------------------------------- players
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct PlaceBetInput {
+    pub round: u32,
+    pub amount: u32,
+    pub side: Side,
+}
+
+#[hdk_extern]
+pub fn place_bet(input: PlaceBetInput) -> ExternResult<ActionHash> {
+    let PlaceBetInput { round, amount, side } = input;
+    let t = Table::load(round)?;
+    let commit = t
+        .commit
+        .as_ref()
+        .ok_or_else(|| guest_err("the dealer has not sealed a deck yet"))?;
+    if t.open.is_some() {
+        return Err(guest_err("betting has closed for this round"));
+    }
+    if my_entries::<Bet>(UnitEntryTypes::Bet)?
+        .iter()
+        .any(|(_, b)| b.round == round)
+    {
+        return Err(guest_err("you already bet on this round"));
+    }
+    // Advisory only: nothing enforces a balance until there is a shared ledger.
+    let balance = get_history(())?.balance;
+    if i64::from(amount) > balance {
+        return Err(guest_err(format!(
+            "bet {amount} exceeds your {balance} credits"
+        )));
+    }
+    let seed = seed32()?;
+    create_entry(EntryTypes::SecretSeed(SecretSeed { round, seed }))?;
+    publish(
+        round,
+        EntryTypes::Bet(Bet {
+            round,
+            amount,
+            side,
+            seed_hash: seed_hash(&seed),
+            commit: commit.hash.clone(),
+        }),
+    )
+}
+
+/// The one duty a player has besides betting: open their seed once betting has
+/// closed. Safe to call on a timer; returns whether it did anything.
+#[hdk_extern]
+pub fn player_advance(round: u32) -> ExternResult<bool> {
+    let t = Table::load(round)?;
+    let me = me()?;
+    let Some(open) = &t.open else {
+        return Ok(false);
+    };
+    if !matches!(t.judge()?, Judgement::Open) || t.seeds().iter().any(|r| r.author == me) {
+        return Ok(false);
+    }
+    let Some(bet) = t
+        .bets()
+        .into_iter()
+        .find(|b| b.author == me && open.entry.bets.contains(&b.hash))
+    else {
+        return Ok(false);
+    };
+    let seed = my_entries::<SecretSeed>(UnitEntryTypes::SecretSeed)?
+        .into_iter()
+        .map(|(_, s)| s.seed)
+        .find(|s| seed_hash(s) == bet.entry.seed_hash)
+        .ok_or_else(|| guest_err("lost the seed behind this bet"))?;
+    publish(
+        round,
+        EntryTypes::SeedReveal(SeedReveal {
+            round,
+            open: open.hash.clone(),
+            bet: bet.hash,
+            seed,
+        }),
+    )?;
+    Ok(true)
+}
+
+/// The dealer has kept the table waiting too long: collect. Pays every live bet
+/// in the round, not just the caller's.
+#[hdk_extern]
+pub fn claim_default(round: u32) -> ExternResult<ActionHash> {
+    let t = Table::load(round)?;
+    if !matches!(t.judge()?, Judgement::Open) {
+        return Err(guest_err("this round is already over"));
+    }
+    if t.seats.dealer == me()? {
+        return Err(guest_err("the round is waiting on you"));
+    }
+    let claim = t.claim(round)?;
+    if sys_time()? < claim_result(&t.seats, &claim)?.0 {
+        return Err(guest_err("the dealer still has time to act"));
+    }
+    publish(round, EntryTypes::Claim(claim))
+}
+
+// ------------------------------------------------------------------- reads
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// No deck yet, or not at a table.
+    Waiting,
+    Betting,
+    /// Betting has closed; seeds are being opened.
+    Shuffling,
+    Settled,
+    /// Our records contradict the dealer's. Nothing moves a balance.
+    Disputed,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct SeatView {
+    pub player: AgentPubKey,
+    pub bet: Option<u32>,
+    pub side: Option<Side>,
+    pub outcome: Option<Outcome>,
+    pub delta: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct RoundView {
+    pub game: Game,
+    pub phase: Phase,
+    pub i_am_dealer: bool,
+    /// Index into `seats`, if the caller is a player.
+    pub my_seat: Option<u8>,
+    pub seats: Vec<SeatView>,
+    /// The cards, once the round is settled. Absent if the dealer defaulted.
+    pub coup: Option<Coup>,
+    /// When the dealer closes betting, in ms since epoch, once a bet is in.
+    pub betting_closes: Option<i64>,
+    /// When the dealer defaults, if the round is waiting on it.
+    pub dealer_deadline: Option<i64>,
+    /// The caller may collect now: the dealer ran out of time.
+    pub can_claim: bool,
+}
+
+#[hdk_extern]
+pub fn get_round(round: u32) -> ExternResult<RoundView> {
+    let t = Table::load(round)?;
+    let me = me()?;
+    let bets = t.bets();
+    let mut v = RoundView {
+        game: t.seats.game,
+        phase: match (&t.commit, &t.open) {
+            (None, _) => Phase::Waiting,
+            (_, None) => Phase::Betting,
+            _ => Phase::Shuffling,
+        },
+        i_am_dealer: t.seats.dealer == me,
+        my_seat: t.seats.player_seat(&me).map(|i| i as u8),
+        seats: Vec::new(),
+        coup: None,
+        betting_closes: match t.open {
+            None => bets
+                .iter()
+                .map(|b| (b.at.as_micros() + BETTING_WINDOW_MICROS) / 1000)
+                .min(),
+            Some(_) => None,
+        },
+        dealer_deadline: None,
+        can_claim: false,
+    };
+    for p in &t.seats.players {
+        let bet = bets
+            .iter()
+            .find(|b| b.author == *p)
+            // Too late: betting closed without it.
+            .filter(|b| t.open.as_ref().map_or(true, |o| o.entry.bets.contains(&b.hash)));
+        v.seats.push(SeatView {
+            player: p.clone(),
+            bet: bet.map(|b| b.entry.amount),
+            side: bet.map(|b| b.entry.side),
+            outcome: None,
+            delta: None,
+        });
+    }
+
+    match t.judge()? {
+        Judgement::Disputed => v.phase = Phase::Disputed,
+        Judgement::Settled(coup, results) => {
+            v.phase = Phase::Settled;
+            v.coup = coup;
+            for r in results {
+                if let Some(seat) = v.seats.iter_mut().find(|s| s.player == r.bet.player) {
+                    seat.outcome = Some(r.result.outcome);
+                    seat.delta = Some(r.result.delta);
+                }
+            }
+        }
+        Judgement::Open if t.open.is_some() => {
+            let (due, _) = claim_result(&t.seats, &t.claim(round)?)?;
+            v.dealer_deadline = Some(due.as_millis());
+            v.can_claim = !v.i_am_dealer && sys_time()? >= due;
+        }
+        Judgement::Open => {}
+    }
+    Ok(v)
+}
+
+/// Everyone starts each table with this many points. The balance is *derived*
+/// from settled rounds at this table; there is no ledger yet.
+const STARTING_CHIPS: i64 = 1000;
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct RoundSummary {
+    pub round: u32,
+    pub bet: Option<u32>,
+    pub side: Option<Side>,
+    pub outcome: Option<Outcome>,
+    /// Which hand won, unless the dealer defaulted.
+    pub winner: Option<Side>,
+    /// Signed for the caller; a dealer's is the sum over the whole table.
+    pub delta: Option<i64>,
+    pub settled: bool,
+    pub disputed: bool,
+    /// Milliseconds since epoch.
+    pub at: i64,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct History {
+    pub starting_chips: i64,
+    pub balance: i64,
+    /// Ascending by round.
+    pub rounds: Vec<RoundSummary>,
+}
+
+#[hdk_extern]
+pub fn get_history(_: ()) -> ExternResult<History> {
+    let me = me()?;
+    let i_deal = table_seats()?.dealer == me;
+
+    // Rounds I had a part in.
+    let mut mine: std::collections::BTreeMap<u32, (Option<Bet>, i64)> = Default::default();
+    for (r, b) in my_entries::<Bet>(UnitEntryTypes::Bet)? {
+        let at = r.action().timestamp().as_millis();
+        mine.entry(b.round).or_insert((Some(b), at));
+    }
+    for (r, c) in my_entries::<ShoeCommit>(UnitEntryTypes::ShoeCommit)? {
+        mine.entry(c.round)
+            .or_insert((None, r.action().timestamp().as_millis()));
+    }
+
+    let mut history = History {
+        starting_chips: STARTING_CHIPS,
+        balance: STARTING_CHIPS,
+        rounds: Vec::new(),
+    };
+    for (round, (bet, at)) in mine {
+        let judged = Table::load(round)?.judge()?;
+        let mut summary = RoundSummary {
+            round,
+            bet: bet.as_ref().map(|b| b.amount),
+            side: bet.as_ref().map(|b| b.side),
+            outcome: None,
+            winner: None,
+            delta: None,
+            settled: matches!(judged, Judgement::Settled(..)),
+            disputed: matches!(judged, Judgement::Disputed),
+            at,
+        };
+        if let Judgement::Settled(coup, results) = judged {
+            summary.winner = coup.map(|c| c.winner);
+            if i_deal {
+                summary.delta = Some(-results.iter().map(|r| r.result.delta).sum::<i64>());
+            } else if let Some(r) = results.iter().find(|r| r.bet.player == me) {
+                summary.outcome = Some(r.result.outcome);
+                summary.delta = Some(r.result.delta);
+            }
+        }
+        history.balance += summary.delta.unwrap_or(0);
+        history.rounds.push(summary);
+    }
+    Ok(history)
+}

@@ -1,17 +1,18 @@
 /*
  * End-to-end check of matchmaking and the house bot against a real conductor:
- * two players and a house bot meet by game code, clone the same table, and play
- * two rounds at once.
+ * for every game, two players and a house bot meet by game code, clone the same
+ * table, and play two rounds. The games run side by side.
  *
- *   cd ui && nix develop ../holochain -c npm run smoke
+ *   cd ui && nix develop ../holochain -c npm run smoke [-- baccarat ...]
  */
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { AdminWebsocket, AppWebsocket, encodeHashToBase64 } from "@holochain/client";
-import { ROLE, caller, findTable, openLobby, openTable, runHouse } from "../src/lib/matchmaking.mjs";
+import { GAMES, caller, cellIdOf, findTable, gameOfCode, openLobby, openTable, runHouse } from "../src/lib/matchmaking.mjs";
 
+const games = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(GAMES);
 const happ = resolve(import.meta.dirname, "../../holochain/workdir/blackjack.happ");
 const root = mkdtempSync(join(tmpdir(), "bj-smoke-"));
 const sandbox = spawn("hc", ["sandbox", "--piped", "generate", "--in-process-lair", "--root", root, "--run", "0", happ], {
@@ -65,19 +66,18 @@ try {
   const { port } = await admin.attachAppInterface({ allowed_origins: "*" });
   const authorize = (cellId) => admin.authorizeSigningCredentials(cellId);
   const house = await agent(admin, port, "house");
-  const code = "SMOKETEST234";
-  runHouse({ client: house, code, size: 2, authorize, log: (l) => console.log("  house:", l) }).catch(fail);
+  const players = { alice: await agent(admin, port, "alice"), bob: await agent(admin, port, "bob") };
 
-  async function play(name) {
-    const client = await agent(admin, port, name);
-    const me = encodeHashToBase64((await client.appInfo()).agent_pub_key);
+  async function play(game, code, who) {
+    const client = players[who];
+    const name = `${game} · ${who}`;
+    const me = encodeHashToBase64(client.myPubKey);
     const open = async (cell) => {
-      const cells = (await client.appInfo()).cell_info[ROLE];
-      await authorize(cells.find((c) => c.value.clone_id === cell).value.cell_id);
+      await authorize(await cellIdOf(client, cell));
       return caller(client, cell);
     };
-    const lobby = await open(await openLobby(client, code));
-    const spec = await findTable({ call: lobby, me, code });
+    const lobby = await open(await openLobby(client, code, game));
+    const spec = await findTable({ call: lobby, me, code, game });
     const call = await open(await openTable(client, spec));
     for (let round = 0; round < 2; round++) {
       let bet = false;
@@ -90,7 +90,12 @@ try {
           break;
         }
         if (v.phase === "betting" && !bet) {
-          await call("place_bet", { round, amount: 10 });
+          const side = { dragon_tiger: ["dragon", "tie"], baccarat: ["player", "banker"] }[game];
+          await call("place_bet", {
+            round,
+            amount: 10,
+            ...(side && { side: side[who === "alice" ? 0 : 1] }),
+          });
           bet = true;
         } else if (v.phase === "shuffling") {
           await call("player_advance", round);
@@ -107,9 +112,17 @@ try {
     return spec.network_seed;
   }
 
-  const [a, b] = await Promise.all([play("alice"), play("bob")]);
-  if (a !== b) throw new Error("the players sat at different tables");
-  console.log("OK — two players settled two rounds against one dealer");
+  await Promise.all(
+    games.map(async (game) => {
+      const code = `${GAMES[game].code}SMOKETEST234`;
+      if (gameOfCode(code) !== game) throw new Error(`${code} does not say ${game}`);
+      const log = (l) => console.log(`  ${game} house:`, l);
+      runHouse({ client: house, game, code, size: 2, authorize, log }).catch(fail);
+      const [a, b] = await Promise.all([play(game, code, "alice"), play(game, code, "bob")]);
+      if (a !== b) throw new Error("the players sat at different tables");
+    }),
+  );
+  console.log(`OK — two players settled two rounds of ${games.join(", ")}`);
   stop(0);
 } catch (e) {
   fail(e);

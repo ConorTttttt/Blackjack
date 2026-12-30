@@ -6,6 +6,11 @@ members = [
   "dnas/table/zomes/coordinator/table",
   "tests",
   "tests/cheat_zome",
+  "crates/coup-core",
+  "dnas/coup/zomes/integrity/coup_integrity",
+  "dnas/coup/zomes/coordinator/coup",
+  "tests/coup",
+  "tests/coup/cheat_zome",
 ]
 
 [workspace.package]
@@ -21,6 +26,8 @@ serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 blackjack-core = { path = "crates/blackjack-core" }
 table_integrity = { path = "dnas/table/zomes/integrity/table_integrity" }
+coup-core = { path = "crates/coup-core" }
+coup_integrity = { path = "dnas/coup/zomes/integrity/coup_integrity" }
 
 # Small wasm: the scaffolder's setting for 0.6.x zomes.
 [profile.dev]

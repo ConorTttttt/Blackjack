@@ -1,6 +1,6 @@
-# Blackjack UI
+# Card tables UI
 
-Svelte 5 client for the `table` DNA, built to `../holochain-ui-design-brief.md`.
+Svelte 5 client for the `table` (Blackjack) and `coup` (Dragon Tiger, Baccarat) DNAs, built to `../holochain-ui-design-brief.md`.
 
 ## Layout
 
@@ -19,7 +19,8 @@ src/
     identicon.ts             dependency-free blockie SVG (§5.1)
     theme.svelte.ts          localStorage / prefers-color-scheme, header toggle (§2.3)
     hash.ts                  shortHash + copy (§5.2)
-    types.ts                 wire types mirroring the `table` coordinator zome
+    types.ts                 wire types mirroring the coordinator zomes
+    matchmaking.mjs          the games on offer, finding a table, running a house
     client.svelte.ts         AppWebsocket wrapper: typed zome calls, debounced
                              signal -> refresh, peer poll, IncompleteCommit retry
 ```
@@ -39,8 +40,9 @@ binaries on PATH, which the `holochain/` nix shell provides.
 # once (and after any zome change) — build the happ
 cd holochain && nix develop -c bash -c '
   RUSTFLAGS="--cfg getrandom_backend=\"custom\"" \
-    cargo build --release --target wasm32-unknown-unknown -p table_integrity -p table &&
-  hc dna pack dnas/table/workdir && hc app pack workdir --recursive'
+    cargo build --release --target wasm32-unknown-unknown -p table_integrity -p table \
+    -p coup_integrity -p coup &&
+  hc dna pack dnas/table/workdir && hc dna pack dnas/coup/workdir && hc app pack workdir --recursive'
 
 # terminal 1 — vite
 cd ui && npm install && npm run dev            # http://localhost:5188
@@ -51,11 +53,13 @@ cd ui && nix develop ../holochain -c npm run app
 
 Two Electron windows open, both in the lobby (`-n 3` for a second player). In one,
 **New table → Private game → Deal from this window** and pick how many players;
-in the others, **Join with a code**. Or use the public lobby: **Run the house** in
-one (or append `?house`), **New table → Quick play** in the others.
+in the others, **Join with a code**. Pick the game at the top of the dialog; a code
+starting with an extra `D` or `B` is for Dragon Tiger or Baccarat, so joining needs
+no choice. Or use the public lobby: **Run the house** in
+one (or append `?house`; it deals all three games), **New table → Quick play** in the others.
 
 The table opens when it is full, or when the dealer presses Start; nobody can join
-after that. Everyone plays their hand at the same time against one dealer hand. A
+after that. In Blackjack everyone plays their hand at the same time against one dealer hand. A
 player who is silent for a minute stands automatically. The dealer's window must
 stay open: a dealer that goes quiet pays every bet.
 
@@ -67,13 +71,13 @@ Across machines you also need a bootstrap + relay server both can reach: pass
 Credits and the History tab are **per table**: each match starts a fresh stack (a
 real cross-table balance is the casino ledger, not built yet).
 
-`npm run smoke` plays two rounds with two players and the real house bot
-against a throwaway conductor (run it inside the `holochain/` nix shell).
+`npm run smoke` plays two rounds of each game with two players and the real house bot
+against a throwaway conductor (run it inside the `holochain/` nix shell). Name games to play only those: `npm run smoke -- baccarat`.
 
 Headless dealer (CI / the Electron main process in Phase E):
 
 ```bash
-HC_ADMIN_URL=ws://127.0.0.1:<admin-port> npm run bot
+HC_ADMIN_URL=ws://127.0.0.1:<admin-port> npm run bot   # HC_GAMES=baccarat to deal just that
 ```
 
 `npm run check` type-checks; `npm run build` emits `dist/` for the webhapp (Phase E).

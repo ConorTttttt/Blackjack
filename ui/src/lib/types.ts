@@ -1,4 +1,6 @@
-/* Wire types mirroring the `table` coordinator zome. */
+/* Wire types mirroring the `table` (Blackjack) and `coup` coordinator zomes. */
+
+export type GameId = "blackjack" | "dragon_tiger" | "baccarat";
 
 export type Card = { rank: number; suit: number };
 
@@ -12,10 +14,14 @@ export type Outcome =
   | "dealer_forfeit"
   | "player_forfeit";
 
+/** A game to deal: private with a `code`, else to the public lobby. */
+export type HouseGame = { game: GameId; code?: string; size?: number };
+
 /** What everybody clones to sit at the same table. */
 export type TableSpec = {
   network_seed: string;
-  properties: { dealer: string; players: string[]; move_timeout_secs: number };
+  /** `game` is absent for Blackjack, whose DNA deals nothing else */
+  properties: { game?: GameId; dealer: string; players: string[]; move_timeout_secs: number };
 };
 
 export type ActKind = "hit" | "stand" | "double";
@@ -53,10 +59,52 @@ export type RoundView = {
   can_claim: boolean;
 };
 
+// ---- Dragon Tiger and Baccarat
+
+export type Side = "dragon" | "tiger" | "player" | "banker" | "tie";
+
+export type CoupOutcome =
+  | "win"
+  | "lose"
+  | "push"
+  | "half_lost"
+  | "dealer_forfeit"
+  | "player_forfeit";
+
+export type CoupSeatView = {
+  player: Uint8Array;
+  bet: number | null;
+  side: Side | null;
+  outcome: CoupOutcome | null;
+  delta: number | null;
+};
+
+export type CoupView = {
+  game: "dragon_tiger" | "baccarat";
+  phase: Exclude<Phase, "playing">;
+  i_am_dealer: boolean;
+  my_seat: number | null;
+  seats: CoupSeatView[];
+  /** absent until settled, and if the dealer defaulted */
+  coup: {
+    first: Card[];
+    second: Card[];
+    first_total: number;
+    second_total: number;
+    winner: Side;
+  } | null;
+  betting_closes: number | null;
+  dealer_deadline: number | null;
+  can_claim: boolean;
+};
+
 export type RoundSummary = {
   round: number;
   bet: number | null;
-  outcome: Outcome | null;
+  outcome: Outcome | CoupOutcome | null;
+  /** Dragon Tiger and Baccarat only */
+  side?: Side | null;
+  winner?: Side | null;
   delta: number | null;
   settled: boolean;
   disputed: boolean;
@@ -107,3 +155,26 @@ export const OUTCOME_TEXT: Record<Outcome, string> = {
   dealer_forfeit: "Dealer quit: paid",
   player_forfeit: "Went quiet: lost",
 };
+
+export const COUP_OUTCOME_TEXT: Record<CoupOutcome, string> = {
+  win: "Win",
+  lose: "Lose",
+  push: "Push",
+  half_lost: "Tie: half back",
+  dealer_forfeit: "Dealer quit: paid",
+  player_forfeit: "Went quiet: lost",
+};
+
+export const SIDE_TEXT: Record<Side, string> = {
+  dragon: "Dragon",
+  tiger: "Tiger",
+  player: "Player",
+  banker: "Banker",
+  tie: "Tie",
+};
+
+/** What a win pays on top of the stake; mirrors `winnings` in `coup-core`. */
+export function winnings(side: Side, bet: number): number {
+  if (side === "tie") return bet * 8;
+  return side === "banker" ? Math.floor((bet * 95) / 100) : bet;
+}

@@ -1,13 +1,13 @@
-# Blackjack on Holochain
+# Card tables on Holochain
 
-A re-implementation of the Blackjack game as a Holochain hApp. Design notes are
+Blackjack, Dragon Tiger and Baccarat as a Holochain hApp. Design notes are
 in the root `README` discussion; this tree is the build.
 
 ## Shape
 
-Two DNAs:
+Three DNAs:
 
-- **`table`** (this phase) — one DNA, two parts, told apart by its properties:
+- **`table`** — Blackjack. One DNA, two parts, told apart by its properties:
   - *lobby* (no properties): the provisioned cell, or a clone seeded with a code
     shared between friends. Agents post and accept offers; no cards are dealt.
   - *table* (`TableProps { dealer, players, move_timeout_secs }`): cloned per
@@ -19,6 +19,8 @@ Two DNAs:
   enforces the Blackjack rules on each one as it lands. A `Deal` whose Merkle
   proof does not open the committed root is *invalid*, not merely ignored, so a
   cheating dealer forks their own source chain.
+- **`coup`** — Dragon Tiger and Baccarat, in the same two parts. See
+  [below](#dragon-tiger-and-baccarat).
 - **`casino`** (next phase) — one shared network: table discovery, the
   countersigned points ledger (buy-in / cash-out / session settle), and dealer
   reputation.
@@ -29,15 +31,17 @@ Two DNAs:
 crates/blackjack-core/     pure rules + shoe Merkle commitment, ported from the
                            TypeScript `src/deck.ts` / `deck-commit.ts` / the
                            replay core of `game-state.ts`. Plain `cargo test`.
+crates/coup-core/          pure Dragon Tiger and Baccarat rules
+dnas/coup/                 laid out like dnas/table
 dnas/table/
   zomes/integrity/table_integrity/   entry + link types, validate()
   zomes/coordinator/table/           the mechanical dealer + player moves
   workdir/dna.yaml
 workdir/happ.yaml
-tests/                     sweettest scenarios (two agents, real DHT)
+tests/                     sweettest scenarios (real DHT); tests/coup for the coup DNA
 ```
 
-## A round
+## A round of Blackjack
 
 ```text
 ShoeCommit <- Bet (hidden seed) <- RoundOpen <- SeedReveal <- RoundStart
@@ -109,6 +113,47 @@ to do, and says what it was. It is idempotent, so a bot loops it until it return
 `WaitingOnPlayers` or `Idle`, then polls. `player_advance(round)` is the player's
 counterpart: it opens the seed when betting closes.
 
+## Dragon Tiger and Baccarat
+
+You back one of two hands, or a tie, and the cards decide. Nobody chooses
+anything after the bet, so the round is much shorter than Blackjack's:
+
+```text
+ShoeCommit <- Bet (hidden seed, side) <- RoundOpen <- SeedReveal <- Deal
+                                                                 \- or Claim
+```
+
+| Entry | Author | Validation |
+| --- | --- | --- |
+| `Offer` / `Accept` / `Match` | lobby | as in Blackjack; the offer names the game |
+| `ShoeCommit`, `Bet`, `RoundOpen`, `SeedReveal` | | as in Blackjack; a bet's side must belong to the game |
+| `Deal` | dealer | the whole deck: legal, and the one sealed before the bets; every seed, or the time to reveal has passed |
+| `Claim` | any player | the dealer's time has run out |
+
+One `Deal` replaces the dealing, the audit and the settlement. It carries no
+result: `deal_result` computes it from the deck and the seeds. If there is both a
+`Deal` and a `Claim`, whichever is dated first stands.
+
+| | Dragon Tiger | Baccarat |
+| --- | --- | --- |
+| Deck | one, reshuffled every round | the same |
+| Winner | higher card, ace low, suits ignored | closest to 9, standard third-card table |
+| Either hand pays | 1:1 | 1:1, Banker less 5% |
+| Tie pays | 8:1 | 8:1 |
+| On a tie, the other bets | lose half | are returned |
+
+Chips are whole and fractions go to the house, so a winning Banker bet of 10 pays
+9. A dealer that quits pays every bet as if it had won, a tie bet 8:1 included: it
+can work out the result before anyone else, so anything less would make walking
+away from a bad one worthwhile. The limits above apply here too, and everyone's
+bet rides on the same cards, so a player colluding with the dealer who withholds
+their seed redraws the hand for the whole table.
+
+The lobby and seating code is a copy of `table_integrity`'s. Sharing it would
+change that zome's wasm, and with it the Blackjack DNA hash. For the same reason,
+leave `blackjack-core` alone when working on these games: `coup-core` uses its
+deck, commitment and shuffle as they are.
+
 ## Build & test
 
 All commands run inside the Nix dev shell. `Cargo.lock` is vendored from the
@@ -121,7 +166,7 @@ cd holochain
 nix develop
 
 # pure rules — fast, no Holochain
-cargo test -p blackjack-core
+cargo test -p blackjack-core -p coup-core
 
 # everything: zomes -> wasm, pack, core tests, sweettests
 ./scripts/test.sh
@@ -134,6 +179,7 @@ cargo test -p blackjack-core
 - [x] timeouts and dealer default (`tests/tests/forfeits.rs`)
 - [x] cheating scenarios (`tests/tests/cheating.rs`), driven by the test-only
       `tests/cheat_zome`, which is never bundled in the happ
+- [x] Dragon Tiger and Baccarat, with the same coverage in `tests/coup`
 - [x] credits / history, derived per table
 - [ ] witnesses for disputes
 - [ ] joining a table that is already open
