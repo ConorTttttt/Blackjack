@@ -7319,6 +7319,7 @@ dependencies = [
  "blackjack-core",
  "holochain",
  "serde",
+ "serde_yaml",
  "table_integrity",
  "tokio",
 ]

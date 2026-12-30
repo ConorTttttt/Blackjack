@@ -36,7 +36,6 @@
       <button class:active={view === "table"} type="button" onclick={() => onNav?.("table")}>
         Table
       </button>
-      <button type="button" disabled title="Needs the casino DNA">Lobby</button>
       <button class:active={view === "history"} type="button" onclick={() => onNav?.("history")}>
         History
       </button>

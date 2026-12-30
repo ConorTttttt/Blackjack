@@ -11,5 +11,12 @@ hc dna pack dnas/table/workdir
 hc dna pack tests/cheat_dna
 
 cargo test -p blackjack-core
-# Each test runs two conductors; keep the parallelism modest.
-cargo test -p table_tests -- --test-threads="${TEST_THREADS:-2}"
+
+# Each test runs two conductors, so: groups side by side, one test at a time in
+# each. Set JOBS=1 to run the groups one after another on a small machine.
+cargo test -p table_tests --no-run
+logs="$(mktemp -d)"
+printf '%s\n' playing cheating forfeits | xargs -P "${JOBS:-3}" -I{} sh -c \
+  'cargo test -p table_tests --test {} -- --test-threads=1 >"$0/{}.log" 2>&1 || touch "$0/failed"' "$logs"
+cat "$logs"/*.log
+[ ! -e "$logs/failed" ]

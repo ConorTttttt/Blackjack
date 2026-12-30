@@ -49,26 +49,26 @@ cd ui && npm install && npm run dev            # http://localhost:5188
 cd ui && nix develop ../holochain -c npm run app
 ```
 
-Two Electron windows open. Play in one; in the **other** click "Deal from this
-window" (or append `?house`) — that window becomes the computer dealer
-(`HouseBot`, an auto-advancing `dealer_advance` loop). The zome emits no signals
-yet, so both windows poll `get_round` on a 1.5 s timer.
+Two Electron windows open, both in the lobby (`-n 3` for a second player). In one,
+**New table → Private game → Deal from this window** and pick how many players;
+in the others, **Join with a code**. Or use the public lobby: **Run the house** in
+one (or append `?house`), **New table → Quick play** in the others.
 
-### Private games (two humans)
+The table opens when it is full, or when the dealer presses Start; nobody can join
+after that. Everyone plays their hand at the same time against one dealer hand. A
+player who is silent for a minute stands automatically. The dealer's window must
+stay open: a dealer that goes quiet pays every bet.
 
-**New table → Create a private game** clones the `table` DNA with a random
-`network_seed` and shows a code + an `?join=CODE` invite link. The other player
-opens the link (or **Join with a code**) → their client clones the same seed →
-you're alone together on that game's network. One deals, the other plays.
+The zome emits no signals yet, so windows poll on a 1.5 s timer.
 
-On **one machine** (`hc-spin -n 2`) that's it — both agents share hc-spin's local
-bootstrap. **Across machines** you also need a bootstrap + signal/relay server
-both can reach: run one and pass `hc-spin --bootstrap-url <url> --relay-url
-<url>`, or use a Kangaroo build pointed at Holochain's public infra.
+Across machines you also need a bootstrap + relay server both can reach: pass
+`hc-spin --bootstrap-url <url> --relay-url <url>`, or use a Kangaroo build.
 
-Credits and the History tab are **per cell** — the quick-play table and each
-private game keep their own derived bankroll (a real cross-table balance is the
-casino ledger, not built yet).
+Credits and the History tab are **per table**: each match starts a fresh stack (a
+real cross-table balance is the casino ledger, not built yet).
+
+`npm run smoke` plays two rounds with two players and the real house bot
+against a throwaway conductor (run it inside the `holochain/` nix shell).
 
 Headless dealer (CI / the Electron main process in Phase E):
 

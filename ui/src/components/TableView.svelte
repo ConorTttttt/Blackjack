@@ -1,27 +1,61 @@
 <script lang="ts">
   import Hand from "./Hand.svelte";
   import type { Table } from "../lib/client.svelte";
-  import { derivePhase, OUTCOME_TEXT, PHASE_HINT, type TablePhase } from "../lib/types";
+  import { shortHash } from "../lib/hash";
+  import { OUTCOME_TEXT, type SeatView } from "../lib/types";
 
-  let {
-    table,
-    onBecomeHouse,
-    dev = false,
-  }: { table: Table; onBecomeHouse?: () => void; dev?: boolean } = $props();
+  let { table }: { table: Table } = $props();
 
   let v = $derived(table.view);
-  let phase = $derived<TablePhase>(derivePhase(v));
-
-  let canDouble = $derived(phase === "player_turn" && (v?.player_cards.length ?? 0) === 2);
-  let holeDown = $derived(
-    !!v && v.bet_amount != null && !v.hole_revealed && (v.dealer_cards.length ?? 0) >= 1,
+  let me = $derived(v?.my_seat == null ? null : v.seats[v.my_seat]);
+  let deciding = $derived(v?.phase === "playing" && me?.status === "deciding");
+  let othersPlaying = $derived(
+    v?.seats.filter((s) => s !== me && s.status === "deciding").length ?? 0,
   );
 
   let staged = $state(20);
-  let claimSent = $state(false);
   let busy = $state(false);
-
   const chips = [10, 25, 50, 100];
+
+  let now = $state(Date.now());
+  $effect(() => {
+    const t = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(t);
+  });
+  /** m:ss until `at`, or null if there is no such deadline */
+  function left(at: number | null | undefined): string | null {
+    if (at == null) return null;
+    const s = Math.max(0, Math.ceil((at - now) / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  }
+
+  let hint = $derived.by(() => {
+    switch (v?.phase) {
+      case "betting":
+        return me?.bet != null ? "Waiting for the other bets" : "Place your bet";
+      case "shuffling":
+        return "Shuffling together";
+      case "playing":
+        if (deciding) return "Your move";
+        if (me?.status === "card") return "Dealing your card";
+        return othersPlaying > 0 ? "Others are still playing" : "Dealer plays";
+      case "settled":
+        return "Round settled";
+      case "disputed":
+        return "The records disagree";
+      default:
+        return "Waiting for the dealer to seal a deck";
+    }
+  });
+
+  function seatNote(s: SeatView): string {
+    if (s.outcome) return OUTCOME_TEXT[s.outcome];
+    if (s.bet == null) return v?.phase === "betting" ? "no bet yet" : "sitting out";
+    const wager = `bet ${s.doubled ? s.bet * 2 : s.bet}`;
+    if (s.timed_out) return `${wager} · timed out`;
+    const time = left(s.deadline);
+    return time ? `${wager} · ${time}` : wager;
+  }
 
   async function guard(fn: () => Promise<unknown>) {
     if (busy) return;
@@ -34,58 +68,52 @@
       busy = false;
     }
   }
-
-  $effect(() => {
-    // reset the per-hand confirm latch when a new round/hand starts
-    if (phase === "betting" || phase === "waiting_for_shoe") claimSent = false;
-  });
 </script>
 
 <div class="felt panel">
-  <Hand label="Dealer" cards={v?.dealer_cards ?? []} {holeDown} />
+  <Hand label="Dealer" cards={v?.dealer_cards ?? []} holeDown={v?.phase === "playing" && v.hole_down} />
 
   <div class="mid">
     <span
       class="pill"
-      class:accent={phase === "player_turn" || phase === "betting"}
-      class:danger={phase === "dispute"}
-      class:ok={phase === "settled"}
+      class:accent={deciding || v?.phase === "betting"}
+      class:danger={v?.phase === "disputed"}
+      class:ok={v?.phase === "settled"}
     >
-      {PHASE_HINT[phase]}
+      {hint}
     </span>
     {#if v?.shoe_revealed}
-      <span class="pill ok" title="Both seats set the shuffle; the full shoe was revealed and audited">✓ provably fair</span>
+      <span class="pill ok" title="Everyone set the shuffle; the full deck was revealed and audited">
+        ✓ provably fair
+      </span>
     {/if}
   </div>
 
-  <Hand label="You" cards={v?.player_cards ?? []} />
+  <div class="seats">
+    {#each v?.seats ?? [] as s, i (i)}
+      <div class="seat" class:me={i === v?.my_seat} class:out={s.bet == null}>
+        <Hand
+          label={i === v?.my_seat ? "You" : shortHash(s.player)}
+          cards={s.cards}
+          small={(v?.seats.length ?? 0) > 2 && i !== v?.my_seat}
+        />
+        <span class="note">
+          {seatNote(s)}
+          {#if s.delta != null}
+            <span class="mono delta" class:win={s.delta > 0} class:lose={s.delta < 0}>
+              {s.delta >= 0 ? "+" : ""}{s.delta}
+            </span>
+          {/if}
+        </span>
+      </div>
+    {/each}
+  </div>
 
   <div class="rules">Blackjack pays 3 : 2 · Dealer stands on all 17 · Insurance N/A</div>
 </div>
 
 <div class="dock panel">
-  {#if v?.commit_is_mine}
-    <div class="row wrap">
-      <span class="pill accent">you're the dealer</span>
-      <p class="note grow">
-        You sealed the shoe for round {table.round}. One agent can't also bet or
-        act — play from the <em>other</em> window, or run the house loop from here
-        (below), then start the next hand.
-      </p>
-      <button type="button" onclick={() => table.nextRound()}>Next hand</button>
-    </div>
-  {:else if phase === "waiting_for_shoe"}
-    <div class="row wrap">
-      <p class="note grow">
-        No dealer at this table yet. Someone has to deal — in the packaged app the
-        house does it automatically; in the dev loop, run the house from the other
-        window.
-      </p>
-      {#if onBecomeHouse}
-        <button type="button" onclick={onBecomeHouse}>Deal from this window</button>
-      {/if}
-    </div>
-  {:else if phase === "betting"}
+  {#if v?.phase === "betting" && me && me.bet == null}
     <div class="row wrap">
       <div class="field" style="max-width:8rem">
         <span class="field-label">Bet</span>
@@ -103,8 +131,11 @@
       >
         Place bet
       </button>
+      {#if left(v.betting_closes)}
+        <span class="note">betting closes in {left(v.betting_closes)}</span>
+      {/if}
     </div>
-  {:else if phase === "player_turn"}
+  {:else if deciding}
     <div class="row wrap">
       <button
         class="play"
@@ -117,58 +148,48 @@
       >
       <button
         type="button"
-        disabled={busy || !canDouble}
-        title={canDouble ? "" : "Double is only available on your first two cards"}
+        disabled={busy || me?.cards.length !== 2}
+        title="Double is only available on your first two cards"
         onclick={() => guard(() => table.move("double"))}>Double</button
       >
+      <span class="note">you stand automatically in {left(me?.deadline)}</span>
     </div>
-  {:else if phase === "awaiting_card" || phase === "dealing" || phase === "dealer_turn"}
-    <p class="note">{PHASE_HINT[phase]}…</p>
-  {:else if phase === "settling"}
+  {:else if v?.phase === "settled" || v?.phase === "disputed"}
+    <div class="row wrap settled">
+      {#if v.phase === "disputed"}
+        <p class="note grow">
+          Your records contradict the dealer's: something done in time was left out.
+          Nothing has been settled.
+        </p>
+      {:else if me?.outcome}
+        <strong>{OUTCOME_TEXT[me.outcome]}</strong>
+        <span class="mono delta" class:win={(me.delta ?? 0) > 0} class:lose={(me.delta ?? 0) < 0}>
+          {(me.delta ?? 0) >= 0 ? "+" : ""}{me.delta}
+        </span>
+      {:else}
+        <span class="note">You sat this round out.</span>
+      {/if}
+      <button class="play grow-0" type="button" onclick={() => table.nextRound()}>
+        Next round
+      </button>
+    </div>
+  {:else if v?.can_claim}
     <div class="row wrap">
-      <p class="note grow">
-        The house published its result — confirm yours to settle. You verified every
-        card and authored every move, so this only settles if the two match.
-      </p>
+      <p class="note grow">The dealer ran out of time. Every bet on the table gets paid.</p>
       <button
         class="play"
         type="button"
-        disabled={busy || claimSent}
-        onclick={() =>
-          guard(async () => {
-            await table.settleClaim();
-            claimSent = true;
-          })}
+        disabled={busy}
+        onclick={() => guard(() => table.claimDefault())}
       >
-        {claimSent ? "Waiting…" : "Confirm result"}
+        Collect
       </button>
     </div>
-  {:else if phase === "dispute"}
-    <div class="row wrap">
-      <span class="pill danger">Dispute</span>
-      <p class="note grow">
-        Your result and the house's do not agree — the transcript one side used is
-        not the one the other used. Nothing has been settled.
-      </p>
-    </div>
-  {:else if phase === "settled" && v?.settled}
-    {@const s = v.settled}
-    <div class="row wrap settled">
-      <strong
-        class:win={s.delta > 0}
-        class:lose={s.delta < 0}
-        class:push={s.delta === 0}
-      >
-        {OUTCOME_TEXT[s.outcome]}
-      </strong>
-      <span class="mono delta" class:win={s.delta > 0} class:lose={s.delta < 0}>
-        {s.delta >= 0 ? "+" : ""}{s.delta}
-      </span>
-      <span class="note">you {s.player_total} · dealer {s.dealer_total}</span>
-      <button class="play grow-0" type="button" onclick={() => table.nextRound()}>
-        Next hand
-      </button>
-    </div>
+  {:else}
+    <p class="note">
+      {hint}…
+      {#if left(v?.dealer_deadline)}(the dealer has {left(v?.dealer_deadline)}){/if}
+    </p>
   {/if}
 
   {#if table.pending}
@@ -178,38 +199,6 @@
     <p class="note"><span class="pill danger">{table.lastError}</span></p>
   {/if}
 </div>
-
-{#if dev}
-  <details class="dev-drawer">
-    <summary>dev · dealer controls</summary>
-    <div class="body">
-      <div class="row wrap">
-        <button class="tiny" type="button" onclick={() => guard(() => table.commitShoe())}>
-          Commit shoe
-        </button>
-        <button
-          class="tiny"
-          type="button"
-          onclick={() =>
-            guard(async () => {
-              for (let i = 0; i < 40; i++) {
-                const step = await table.dealerAdvance();
-                await table.refresh();
-                if (step.step === "idle" || step.step === "waiting_on_player") break;
-              }
-            })}
-        >
-          Advance dealer
-        </button>
-      </div>
-      <p class="note">
-        Round {table.round}. Manually runs <code>dealer_advance</code> as
-        <em>this</em> agent — makes this window the dealer. Only use it if this
-        window is meant to be the house. Enabled by <code>?dev</code> in the URL.
-      </p>
-    </div>
-  </details>
-{/if}
 
 <style>
   .felt {
@@ -286,32 +275,25 @@
   .grow-0 {
     margin-left: auto;
   }
-  /* dev controls live in a fixed drawer, out of the table's vertical budget */
-  .dev-drawer {
-    position: fixed;
-    left: 1rem;
-    bottom: 1rem;
-    z-index: 30;
-    max-width: 320px;
-    background: color-mix(in srgb, var(--panel) 92%, transparent);
-    border: 1px dashed var(--border-strong);
-    border-radius: var(--radius-sm);
-    backdrop-filter: blur(6px);
+  .seats {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.6rem 1.4rem;
   }
-  .dev-drawer summary {
-    cursor: pointer;
-    color: var(--text-faint);
-    font-size: 0.75rem;
-    padding: 0.4rem 0.6rem;
-    list-style: none;
-  }
-  .dev-drawer summary::-webkit-details-marker {
-    display: none;
-  }
-  .dev-drawer .body {
-    padding: 0 0.6rem 0.6rem;
+  .seat {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.5rem 0.7rem;
+    border-radius: var(--radius);
+    border: 1px solid transparent;
+  }
+  .seat.me {
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  .seat.out {
+    opacity: 0.5;
   }
 </style>

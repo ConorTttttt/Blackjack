@@ -7,7 +7,9 @@
     label,
     /** append one face-down card (the dealer's unrevealed hole) */
     holeDown = false,
-  }: { cards?: Card[]; label: string; holeDown?: boolean } = $props();
+    /** several of these share a row: draw them smaller */
+    small = false,
+  }: { cards?: Card[]; label: string; holeDown?: boolean; small?: boolean } = $props();
 
   let v = $derived(handTotal(cards));
   let score = $derived(
@@ -25,7 +27,7 @@
   const fan = (idx: number) => (n <= 1 ? 0 : (idx - (n - 1) / 2) * 3);
 </script>
 
-<div class="hand">
+<div class="hand" class:small>
   <div class="row">
     <span class="tag">{label}</span>
     <span class="score" class:bust={v.bust}>{score}</span>
@@ -49,6 +51,9 @@
     flex-direction: column;
     align-items: center;
     gap: 0.7rem;
+  }
+  .small {
+    zoom: 0.62;
   }
   .row {
     display: flex;

@@ -1,59 +1,54 @@
 <script lang="ts">
-  import { copy } from "../lib/hash";
-  import type { Table } from "../lib/client.svelte";
+  import { newCode, type Table } from "../lib/client.svelte";
+  import { MAX_PLAYERS } from "../lib/matchmaking.mjs";
+
+  type Game = { code: string; size: number };
 
   let {
     table,
+    onDeal,
     onClose,
-  }: { table: Table; onClose: () => void } = $props();
+  }: {
+    table: Table;
+    /** deal a private game from this window */
+    onDeal: (game: Game) => void;
+    onClose: () => void;
+  } = $props();
+
+  /** The desktop app can run a dealer alongside the player. */
+  const house = (window as unknown as { house?: { start: (game?: Game) => void } }).house;
 
   let el: HTMLDialogElement;
-  let busy = $state(false);
-  let err = $state<string | null>(null);
   let joinCode = $state("");
-  let created = $state<string | null>(null);
-  let copied = $state(false);
+  let size = $state(2);
 
   $effect(() => {
     el.showModal();
   });
 
-  async function guard(fn: () => Promise<void>) {
-    if (busy) return;
-    busy = true;
-    err = null;
-    try {
-      await fn();
-    } catch (e) {
-      err = String((e as Error)?.message ?? e).replace(/Guest\("([^"]+)"\)/, "$1");
-    } finally {
-      busy = false;
-    }
+  // The search runs on after the dialog closes; the lobby shows the wait.
+  function find(code: string | null) {
+    table.leaveTable();
+    const search = code ? table.joinGame(code) : table.find();
+    void search.catch((e) => (table.lastError = String(e?.message ?? e)));
+    el.close();
   }
 
-  const playHouse = () =>
-    guard(async () => {
-      (window as unknown as { house?: { start: () => void } }).house?.start();
-      table.nextRound();
-      el.close();
-    });
+  function quickPlay() {
+    house?.start();
+    find(null);
+  }
 
-  const createGame = () =>
-    guard(async () => {
-      created = await table.newGame();
-    });
+  function playPrivate() {
+    const code = newCode();
+    house?.start({ code, size });
+    find(code);
+  }
 
-  const join = () =>
-    guard(async () => {
-      await table.joinGame(joinCode);
-      el.close();
-    });
-
-  async function copyLink() {
-    if (await copy(table.shareLink())) {
-      copied = true;
-      setTimeout(() => (copied = false), 1200);
-    }
+  function dealPrivate() {
+    table.leaveTable();
+    onDeal({ code: newCode(), size });
+    el.close();
   }
 </script>
 
@@ -61,57 +56,55 @@
   <div class="dialog-head">
     <div>
       <h3>New table</h3>
-      <span class="field-label">Quick play against the house, or a private game with a friend.</span>
+      <span class="field-label">Up to five players against one dealer.</span>
     </div>
     <button class="ghost" type="button" onclick={() => el.close()}>Close ✕</button>
   </div>
 
-  {#if created}
-    <div class="panel share">
-      <span class="field-label">Private game created — share this:</span>
-      <div class="code">{created}</div>
+  <div class="choices">
+    <button class="card choice" type="button" onclick={quickPlay}>
+      <strong>Quick play</strong>
+      <span class="sub">Sit down with whoever is around, at the next public table.</span>
+    </button>
+
+    <div class="card choice join">
+      <strong>Private game</strong>
+      <span class="sub">You get a code to share. How many players, not counting the dealer?</span>
       <div class="row">
-        <button class="chip" type="button" onclick={copyLink}>
-          {copied ? "copied" : "copy invite link ⧉"}
+        {#each Array.from({ length: MAX_PLAYERS }, (_, i) => i + 1) as n (n)}
+          <button class="tiny" class:primary={size === n} type="button" onclick={() => (size = n)}>
+            {n}
+          </button>
+        {/each}
+      </div>
+      <div class="row">
+        {#if house}
+          <button class="primary" type="button" onclick={playPrivate}>Computer deals, I play</button>
+        {/if}
+        <button type="button" onclick={dealPrivate}>Deal from this window</button>
+      </div>
+    </div>
+
+    <div class="card choice join">
+      <strong>Join with a code</strong>
+      <div class="row">
+        <input
+          placeholder="ABCD2345EFGH"
+          bind:value={joinCode}
+          oninput={() => (joinCode = joinCode.toUpperCase())}
+          maxlength="12"
+        />
+        <button
+          class="primary"
+          type="button"
+          onclick={() => find(joinCode)}
+          disabled={!joinCode.trim()}
+        >
+          Join
         </button>
       </div>
-      <p class="sub">
-        Your friend opens the link (or enters the code). You're both alone on this
-        table's network. One of you deals ("Deal from this window"), the other
-        plays. Cross-machine also needs a shared bootstrap/signal server.
-      </p>
-      <button class="primary" type="button" onclick={() => el.close()}>Done</button>
     </div>
-  {:else}
-    <div class="choices">
-      <button class="card choice" type="button" onclick={playHouse} disabled={busy}>
-        <strong>Play the house</strong>
-        <span class="sub">The shared quick-play table with a computer dealer.</span>
-      </button>
-
-      <button class="card choice" type="button" onclick={createGame} disabled={busy}>
-        <strong>Create a private game</strong>
-        <span class="sub">Its own network. You get a code to share with one friend.</span>
-      </button>
-
-      <div class="card choice join">
-        <strong>Join with a code</strong>
-        <div class="row">
-          <input
-            placeholder="ABCD2345EFGH"
-            bind:value={joinCode}
-            oninput={() => (joinCode = joinCode.toUpperCase())}
-            maxlength="12"
-          />
-          <button class="primary" type="button" onclick={join} disabled={busy || !joinCode.trim()}>
-            Join
-          </button>
-        </div>
-      </div>
-    </div>
-  {/if}
-
-  {#if err}<p class="sub" style="color:var(--danger)">{err}</p>{/if}
+  </div>
 </dialog>
 
 <style>
@@ -132,20 +125,7 @@
     color: var(--text-dim);
     font-size: 0.85rem;
   }
-  .share {
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
-    align-items: flex-start;
-  }
-  .code {
-    font-family: var(--mono);
-    font-size: 1.5rem;
-    font-weight: 800;
-    letter-spacing: 0.1em;
-    color: var(--accent-2);
-  }
-  input {
+  input:not([type]) {
     text-transform: uppercase;
     letter-spacing: 0.1em;
   }

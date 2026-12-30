@@ -14,10 +14,14 @@ import {
   type AppClient,
   encodeHashToBase64,
 } from "@holochain/client";
-import type { ActKind, DealerStep, History, RoundView } from "./types";
-
-const ROLE = "table"; // the provisioned base cell — "quick play"
-const ZOME = "table";
+import {
+  caller,
+  currentRound,
+  findTable,
+  openLobby,
+  openTable,
+} from "./matchmaking.mjs";
+import type { ActKind, History, RoundView } from "./types";
 
 /**
  * Human-shareable game code: 12 chars (60 bits), no easily-confused glyphs.
@@ -25,7 +29,7 @@ const ZOME = "table";
  * to be too long to guess.
  */
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-function newCode(len = 12): string {
+export function newCode(len = 12): string {
   const bytes = crypto.getRandomValues(new Uint8Array(len));
   return Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
 }
@@ -56,10 +60,10 @@ export class Table {
   client: AppClient;
   myPubKeyB64 = $state("");
 
-  /** role name zome calls route to — the base cell, or a clone `"table.N"`. */
-  cell = $state<string>(ROLE);
-  /** network seed of the current game; null = the base "quick play" table. */
-  gameCode = $state<string | null>(null);
+  /** the clone we are seated at (`"table.N"`), or null while in the lobby */
+  cell = $state<string | null>(null);
+  /** set while waiting for a seat; `code` for a private game */
+  searching = $state<{ code: string | null } | null>(null);
 
   round = $state(0);
   view = $state<RoundView | null>(null);
@@ -72,6 +76,7 @@ export class Table {
 
   #debounce: ReturnType<typeof setTimeout> | null = null;
   #historyForRound = -1;
+  #search = 0;
 
   private constructor(client: AppClient) {
     this.client = client;
@@ -92,14 +97,18 @@ export class Table {
     client.on("signal", () => t.scheduleRefresh());
     t.pollPeers();
 
-    // ?join=<code> -> rejoin that private game on load
-    const join = new URLSearchParams(location.search).get("join");
-    if (join) {
+    // ?table=<clone id> -> back to our seat after a reload
+    const params = new URLSearchParams(location.search);
+    const seat = params.get("table");
+    const join = params.get("join");
+    if (seat) {
       try {
-        await t.joinGame(join);
+        await t.sitAt(seat);
       } catch (e) {
         t.lastError = cleanErr(e);
       }
+    } else if (join) {
+      void t.joinGame(join).catch((e) => (t.lastError = cleanErr(e)));
     }
 
     // The `table` zome emits no signals yet, so poll `get_round` on a timer as
@@ -111,76 +120,77 @@ export class Table {
     return t;
   }
 
-  // ---- private games (a per-code clone of the `table` DNA) -----------
+  // ---- finding a table ----------------------------------------------
 
-  /** Find a clone of `table` already made for `seed`, or make one. */
-  private async cloneFor(seed: string): Promise<string> {
+  /** Wait for a seat: at a friend's table given its `code`, else at any. */
+  async find(code: string | null = null) {
+    const search = ++this.#search;
+    const cancelled = () => search !== this.#search;
+    this.searching = { code };
+    this.lastError = null;
     try {
-      const info = await this.client.appInfo();
-      const cells = (info?.cell_info?.[ROLE] ?? []) as Array<{
-        type: string;
-        value: { clone_id?: string; name?: string; dna_modifiers?: { network_seed?: string } };
-      }>;
-      const existing = cells.find(
-        (c) =>
-          c.type === "cloned" &&
-          (c.value?.dna_modifiers?.network_seed === seed || c.value?.name === seed),
-      );
-      if (existing?.value?.clone_id) return existing.value.clone_id;
-    } catch {
-      /* fall through to create */
+      const zome = caller(this.client, await openLobby(this.client, code));
+      const spec = await findTable({
+        call: (fn, payload) => withRetry(() => zome(fn, payload)),
+        me: this.myPubKeyB64,
+        code,
+        cancelled,
+      });
+      if (spec && !cancelled()) await this.sitAt(await openTable(this.client, spec));
+    } finally {
+      if (!cancelled()) this.searching = null;
     }
-    const clone = await this.client.createCloneCell({
-      role_name: ROLE,
-      modifiers: { network_seed: seed },
-      name: seed,
-    });
-    return (clone as unknown as { clone_id: string }).clone_id;
   }
 
-  private async switchTo(cell: string, code: string | null) {
+  cancelSearch() {
+    this.#search++;
+    this.searching = null;
+  }
+
+  private async sitAt(cell: string) {
+    const round = await currentRound(caller(this.client, cell));
     this.cell = cell;
-    this.gameCode = code;
-    this.round = 0;
+    this.round = round;
     this.view = null;
     this.history = null;
     this.#historyForRound = -1;
-    const url = new URL(location.href);
-    if (code) url.searchParams.set("join", code);
-    else url.searchParams.delete("join");
-    history.replaceState(null, "", url);
+    this.setUrl("table", cell);
     await this.refresh();
     void this.refreshHistory();
   }
 
-  /** Create a fresh private game and switch to it. Returns the shareable code. */
-  async newGame(): Promise<string> {
-    const code = newCode();
-    await this.switchTo(await this.cloneFor(code), code);
-    return code;
+  /** Back to the lobby. A hand left unfinished will stand on what it has. */
+  leaveTable() {
+    this.cell = null;
+    this.view = null;
+    this.history = null;
+    this.setUrl("table", null);
   }
 
-  /** Join an existing private game by its code. */
+  private setUrl(key: "table" | "join", value: string | null) {
+    const url = new URL(location.href);
+    url.searchParams.delete("table");
+    url.searchParams.delete("join");
+    if (value) url.searchParams.set(key, value);
+    history.replaceState(null, "", url);
+  }
+
+  /** Join a private game by its code. */
   async joinGame(codeInput: string) {
     const code = normCode(codeInput);
     if (!code) throw new Error("enter a game code");
-    await this.switchTo(await this.cloneFor(code), code);
+    await this.find(code);
   }
 
-  /** Back to the base "quick play" table. */
-  async leaveGame() {
-    await this.switchTo(ROLE, null);
-  }
-
-  /** `origin/path?join=CODE` for the current game. */
-  shareLink(): string {
-    if (!this.gameCode) return location.href;
+  shareLink(code: string): string {
     const u = new URL(location.href);
-    u.searchParams.set("join", this.gameCode);
+    u.searchParams.delete("table");
+    u.searchParams.set("join", code);
     return u.toString();
   }
 
   async refreshHistory() {
+    if (!this.cell) return;
     try {
       this.history = await this.call<History>("get_history", null);
     } catch {
@@ -197,14 +207,9 @@ export class Table {
   }
 
   private async call<T>(fn_name: string, payload: unknown): Promise<T> {
-    return withRetry(() =>
-      this.client.callZome({
-        role_name: this.cell,
-        zome_name: ZOME,
-        fn_name,
-        payload,
-      }) as Promise<T>,
-    );
+    const cell = this.cell;
+    if (!cell) throw new Error("not at a table");
+    return withRetry(() => caller(this.client, cell)(fn_name, payload) as Promise<T>);
   }
 
   scheduleRefresh() {
@@ -213,11 +218,22 @@ export class Table {
   }
 
   async refresh() {
+    if (!this.cell) {
+      this.loading = false;
+      return;
+    }
+    const { cell, round } = this;
     try {
-      this.view = await this.call<RoundView>("get_round", this.round);
+      const view = await this.call<RoundView>("get_round", round);
+      if (cell !== this.cell || round !== this.round) return; // moved on meanwhile
+      this.view = view;
       this.lastError = null;
-      // pick up a settlement the *other* seat completed, once per round
-      if ((this.view.settled || this.view.settle_dispute) && this.#historyForRound !== this.round) {
+      const mine = view.my_seat == null ? null : view.seats[view.my_seat];
+      if (view.phase === "shuffling" && mine?.bet != null) {
+        // Our half of the shuffle; nothing for the person to decide.
+        await this.call("player_advance", round);
+      }
+      if (view.phase === "settled" && this.#historyForRound !== this.round) {
         this.#historyForRound = this.round;
         void this.refreshHistory();
       }
@@ -258,48 +274,19 @@ export class Table {
   // ---- player actions --------------------------------------------------
 
   async placeBet(amount: number) {
-    const v = this.view;
-    if (!v?.commit_hash) throw new Error("no shoe committed yet");
-    await this.act("place_bet", {
-      round: this.round,
-      amount,
-      commit: v.commit_hash,
-      // `cut_seed` (our half of the shuffle) is left out: the conductor draws it
-      // from its own secure randomness.
-    });
+    await this.act("place_bet", { round: this.round, amount });
   }
 
   async move(action: ActKind) {
     const v = this.view;
-    if (!v?.bet_hash) throw new Error("no bet placed");
-    const step = v.actions.length;
-    await this.act("player_move", {
-      round: this.round,
-      step,
-      action,
-      bet: v.bet_hash,
-    });
+    const seat = v?.my_seat == null ? null : v.seats[v.my_seat];
+    if (!seat) throw new Error("you have no hand in this round");
+    await this.act("player_move", { round: this.round, step: seat.step, action });
   }
 
-  async settleClaim() {
-    const v = this.view;
-    if (!v?.commit_hash || !v?.bet_hash) throw new Error("nothing to settle");
-    await this.act("settle_claim", {
-      round: this.round,
-      commit: v.commit_hash,
-      bet: v.bet_hash,
-    });
-  }
-
-  // ---- dealer (used by the bundled house bot / a manual dealer) --------
-
-  async dealerAdvance(): Promise<DealerStep> {
-    return this.call<DealerStep>("dealer_advance", this.round);
-  }
-
-  async commitShoe(seed?: Uint8Array) {
-    const s = seed ?? crypto.getRandomValues(new Uint8Array(32));
-    await this.act("commit_shoe", { round: this.round, seed: Array.from(s) });
+  /** The dealer ran out of time: every bet on the table is paid. */
+  async claimDefault() {
+    await this.act("claim_default", this.round);
   }
 
   // ---- shared --------------------------------------------------------
@@ -309,7 +296,6 @@ export class Table {
     try {
       await this.call(fn_name, payload);
       await this.refresh();
-      if (fn_name === "settle_claim") void this.refreshHistory();
     } catch (e) {
       this.lastError = cleanErr(e);
       throw e;

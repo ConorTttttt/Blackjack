@@ -3,28 +3,22 @@
   import TableView from "./components/TableView.svelte";
   import HistoryView from "./components/HistoryView.svelte";
   import HouseBot from "./components/HouseBot.svelte";
+  import LobbyView from "./components/LobbyView.svelte";
   import NewTableDialog from "./components/NewTableDialog.svelte";
   import { Table } from "./lib/client.svelte";
 
   const params = new URLSearchParams(location.search);
-  const dev = params.has("dev");
 
   let table = $state<Table | null>(null);
   let connectError = $state<string | null>(null);
-  let houseMode = $state(params.has("house"));
+  let dealing = $state(params.has("house"));
+  /** the private game being dealt, if any */
+  let game = $state<{ code: string; size: number } | null>(null);
   let dialogOpen = $state(false);
   let nav = $state<"table" | "history">("table");
 
   let context = $derived(
-    !table
-      ? undefined
-      : houseMode
-        ? table.gameCode
-          ? `dealing · ${table.gameCode}`
-          : "dealing"
-        : table.gameCode
-          ? `game · ${table.gameCode}`
-          : "quick play",
+    !table ? undefined : dealing ? "dealing" : table.cell ? "at the table" : "lobby",
   );
 
   $effect(() => {
@@ -58,15 +52,35 @@
     </div>
   {:else if !table}
     <div class="panel"><div class="skeleton" style="height:260px"></div></div>
-  {:else if houseMode}
-    <HouseBot {table} onLeave={() => (houseMode = false)} />
+  {:else if dealing}
+    <HouseBot
+      {table}
+      {game}
+      onLeave={() => {
+        dealing = false;
+        game = null;
+      }}
+    />
   {:else if nav === "history"}
     <HistoryView {table} />
+  {:else if table.cell}
+    <TableView {table} />
   {:else}
-    <TableView {table} onBecomeHouse={() => (houseMode = true)} {dev} />
+    <LobbyView
+      {table}
+      onNew={() => (dialogOpen = true)}
+      onBecomeHouse={() => (dealing = true)}
+    />
   {/if}
 </main>
 
 {#if dialogOpen && table}
-  <NewTableDialog {table} onClose={() => (dialogOpen = false)} />
+  <NewTableDialog
+    {table}
+    onDeal={(g) => {
+      game = g;
+      dealing = true;
+    }}
+    onClose={() => (dialogOpen = false)}
+  />
 {/if}

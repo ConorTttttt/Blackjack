@@ -21,6 +21,7 @@ This directory holds only the pieces to drop into that fork:
 | --- | --- |
 | `kangaroo.config.ts` | replaces the fork's `kangaroo.config.ts` |
 | `dealer-loop.mjs` | the "Play the house" bot for the fork's Electron **main** process |
+| `../ui/src/lib/matchmaking.mjs` | sits next to `dealer-loop.mjs`, which imports it |
 
 ## 1. Build the webhapp
 
@@ -38,6 +39,7 @@ git clone -b main-0.6 https://github.com/holochain/kangaroo-electron blackjack-k
 cd blackjack-kangaroo
 cp ../electron/kangaroo.config.ts .
 cp ../electron/dealer-loop.mjs .
+cp ../ui/src/lib/matchmaking.mjs .
 cp ../holochain/workdir/blackjack.webhapp pouch/
 yarn setup
 yarn dev                 # run locally
@@ -47,18 +49,19 @@ yarn dev                 # run locally
 ## 3. Wire the house bot into the fork's main process  (required)
 
 `dealer-loop.mjs` installs a **second** app instance (`blackjack-house`) with its
-own fresh agent — the dealer must be a distinct Holochain agent — and loops
-`dealer_advance` against it.
+own fresh agent — the dealer must be a distinct Holochain agent — and deals to
+whoever asks in the lobby.
 
 In the fork's Electron main, after the conductor is up and the admin port is
 known:
 
 ```ts
 import { startHouseBot } from "./dealer-loop.mjs";
-ipcMain.handle("start-house", () =>
+ipcMain.handle("start-house", (_event, game) =>
   startHouseBot({
     adminUrl: `ws://127.0.0.1:${adminPort}`,
     happPath: /* path to the plain .happ Kangaroo unpacked from the webhapp */,
+    game, // { code, size } for a private game; absent for the public lobby
   }),
 );
 ```
@@ -67,18 +70,17 @@ In the preload:
 
 ```ts
 contextBridge.exposeInMainWorld("house", {
-  start: () => ipcRenderer.invoke("start-house"),
+  start: (game) => ipcRenderer.invoke("start-house", game),
 });
 ```
 
-The UI's `NewTableDialog` "Play the house" then calls `window.house?.start()`
-(guarded — it is `undefined` in the browser / `hc-spin` dev loop, which uses the
-`?house` window instead).
+The UI calls `window.house.start()` for quick play, and offers "Computer deals, I
+play" for private games only when `window.house` exists. In the browser / `hc-spin`
+dev loop it does not; there, another window deals.
 
 ## Fairness note
 
 In the bundled build the dealer bot runs in a process the player owns, so a
-determined player could read the dealer agent's private `SealedShoe`. Fine for
-solo play — the commit / reveal / audit still all run. Full enforcement needs
-the dealer on a machine the player does not control (a hosted house, or a real
-peer via "Play a friend").
+determined player could read the dealer agent's private `SealedShoe`. That is fine
+for solo play. In a group it is an edge over everyone else, so let someone you
+all trust host, or run the house on a machine none of the players controls.

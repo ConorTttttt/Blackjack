@@ -5,38 +5,63 @@
  * authenticated AppWebsocket. For "Play the house" the main process installs a
  * SECOND app instance with its own fresh agent ("blackjack-house") — the dealer
  * is a distinct Holochain agent, as it must be (shoe secret-keeper + ledger
- * counterparty) — and runs the `dealer_advance` loop against it.
+ * counterparty) — and deals to whoever asks in the lobby.
  *
  * Wire-up in Kangaroo's main:
  *
  *   import { startHouseBot } from "../dealer-loop.mjs";
  *   // after the conductor is up and the admin ws is known:
- *   ipcMain.handle("start-house", () =>
- *     startHouseBot({ adminUrl: `ws://127.0.0.1:${adminPort}`, happPath }));
+ *   ipcMain.handle("start-house", (_event, game) =>
+ *     startHouseBot({ adminUrl: `ws://127.0.0.1:${adminPort}`, happPath, game }));
  *
  * and in the preload: `contextBridge.exposeInMainWorld("house", {
- *   start: () => ipcRenderer.invoke("start-house") })`, called from
- *   NewTableDialog's "Play the house".
+ *   start: (game) => ipcRenderer.invoke("start-house", game) })`, called from
+ *   NewTableDialog. `game` is `{ code, size }` for a private game, else absent.
  */
 
 import { AdminWebsocket, AppWebsocket } from "@holochain/client";
+// Copied from ui/src/lib/ alongside this file — see README.md.
+import { runHouse } from "./matchmaking.mjs";
 
-const ROLE = "table";
-const ZOME = "table";
 const HOUSE_APP_ID = "blackjack-house";
 
-let running = false;
+/** Games already being dealt, by code ("" is the public lobby). */
+const dealing = new Set();
+let connection = null;
 
 /**
- * @param {{ adminUrl: string, happPath: string }} opts
+ * @param {{ adminUrl: string, happPath: string, game?: { code: string, size: number } }} opts
  *   `happPath` — the plain `.happ` (unzip it out of the `.webhapp`, or ship it
  *   alongside). Kangaroo already has it on disk.
  */
-export async function startHouseBot({ adminUrl, happPath }) {
-  if (running) return;
-  running = true;
+export async function startHouseBot({ adminUrl, happPath, game }) {
+  const key = game?.code ?? "";
+  if (dealing.has(key)) return;
+  dealing.add(key);
+  try {
+    connection ??= connect(adminUrl, happPath);
+    const { admin, client } = await connection;
+    await runHouse({
+      client,
+      code: game?.code,
+      size: game?.size,
+      authorize: (cellId) => admin.authorizeSigningCredentials(cellId),
+      cancelled: () => !dealing.has(key),
+      log: (line) => console.log("[house]", line),
+    });
+  } catch (e) {
+    connection = null;
+    console.error("[house]", e?.message ?? e);
+  } finally {
+    dealing.delete(key);
+  }
+}
 
-  const admin = await AdminWebsocket.connect({ url: new URL(adminUrl) });
+async function connect(adminUrl, happPath) {
+  const admin = await AdminWebsocket.connect({
+    url: new URL(adminUrl),
+    wsClientOptions: { origin: HOUSE_APP_ID },
+  });
 
   const apps = await admin.listApps({});
   if (!apps.some((a) => a.installed_app_id === HOUSE_APP_ID)) {
@@ -44,43 +69,24 @@ export async function startHouseBot({ adminUrl, happPath }) {
     await admin.installApp({
       installed_app_id: HOUSE_APP_ID,
       agent_key,
-      path: happPath,
-      membrane_proofs: {},
+      source: { type: "path", value: happPath },
     });
     await admin.enableApp({ installed_app_id: HOUSE_APP_ID });
   }
 
   const ifaces = await admin.listAppInterfaces();
-  const port = ifaces[0]?.port ?? (await admin.attachAppInterface({})).port;
+  const port = ifaces[0]?.port ?? (await admin.attachAppInterface({ allowed_origins: "*" })).port;
   const { token } = await admin.issueAppAuthenticationToken({
     installed_app_id: HOUSE_APP_ID,
   });
-  const app = await AppWebsocket.connect({
+  const client = await AppWebsocket.connect({
     url: new URL(`ws://127.0.0.1:${port}`),
+    wsClientOptions: { origin: HOUSE_APP_ID },
     token,
   });
-
-  const call = (fn_name, payload) =>
-    app.callZome({ role_name: ROLE, zome_name: ZOME, fn_name, payload });
-
-  let round = 0;
-  const tick = async () => {
-    if (!running) return;
-    try {
-      for (let i = 0; i < 40; i++) {
-        const step = await call("dealer_advance", round);
-        if (step.step === "idle" || step.step === "waiting_on_player") break;
-      }
-      const view = await call("get_round", round);
-      if (view.settled) round += 1;
-    } catch (e) {
-      console.error("[house]", e?.message ?? e); // IncompleteCommit etc. — retry
-    }
-    setTimeout(tick, 1200);
-  };
-  tick();
+  return { admin, client };
 }
 
 export function stopHouseBot() {
-  running = false;
+  dealing.clear();
 }

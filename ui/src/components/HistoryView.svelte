@@ -23,8 +23,8 @@
     </span>
   </div>
   <p class="disclaimer">
-    Derived points — summed from your settled hands on this source chain. Survives
-    an app restart; resets if the conductor data is wiped. An enforced,
+    Points from your settled hands at this table. Each new table starts a fresh
+    stack. An enforced,
     transferable balance is the casino ledger (not built yet).
   </p>
 </div>
@@ -32,23 +32,22 @@
 <div class="panel list">
   {#if !h}
     <div class="skeleton" style="height:180px"></div>
-  {:else if h.hands.length === 0}
-    <div class="empty">No hands played yet.</div>
+  {:else if h.rounds.length === 0}
+    <div class="empty">No rounds played yet.</div>
   {:else}
-    {#each [...h.hands].reverse() as hand (hand.round)}
+    {#each [...h.rounds].reverse() as hand (hand.round)}
       <div class="hrow">
         <span class="rnd mono">#{hand.round}</span>
-        <span class="pill">{hand.seat}</span>
         <span class="bet">{hand.bet != null ? `bet ${fmt(hand.bet)}` : "—"}</span>
         {#if hand.disputed}
           <span class="pill danger">dispute</span>
-        {:else if hand.settled && hand.outcome}
+        {:else if hand.settled}
           <span
             class="pill"
             class:ok={(hand.delta ?? 0) > 0}
             class:danger={(hand.delta ?? 0) < 0}
           >
-            {OUTCOME_TEXT[hand.outcome]}
+            {hand.outcome ? OUTCOME_TEXT[hand.outcome] : "Sat out"}
           </span>
         {:else}
           <span class="pill warn">in progress</span>
@@ -111,7 +110,7 @@
   }
   .hrow {
     display: grid;
-    grid-template-columns: 3rem 5rem 1fr auto 5rem auto;
+    grid-template-columns: 3rem 1fr auto 5rem auto;
     align-items: center;
     gap: 0.6rem;
     padding: 0.5rem 0.6rem;

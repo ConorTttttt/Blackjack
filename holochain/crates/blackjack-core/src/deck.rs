@@ -125,6 +125,10 @@ pub enum Outcome {
     Push,
     DealerWin,
     PlayerBust,
+    /// The dealer stopped playing (or broke a rule); the player is paid.
+    DealerForfeit,
+    /// The player stopped playing (or broke a rule); the stake is lost.
+    PlayerForfeit,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -180,20 +184,40 @@ pub fn shuffle_with_seed(seed: &[u8; 32]) -> Vec<Card> {
     deck
 }
 
+/// What a player publishes with their bet: a commitment to a random seed.
+pub fn seed_hash(seed: &[u8; 32]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"blackjack:seed:v1");
+    h.update(seed);
+    h.finalize().into()
+}
+
+/// Everyone's revealed seeds, in seat order, folded into one.
+pub fn joint_seed(seeds: &[[u8; 32]]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"blackjack:jointseed:v1");
+    for s in seeds {
+        h.update(s);
+    }
+    h.finalize().into()
+}
+
 /// The order sealed positions are dealt in: the k-th card of the round is
-/// sealed index `deal_order(root, cut_seed)[k]`.
+/// sealed index `deal_order(root, joint_seed)[k]`.
 ///
-/// This is what makes the shuffle fair without trusting the dealer. The dealer
-/// fixes the sealed deck (`root`) *before* the player publishes `cut_seed`, so
-/// it cannot stack a deck against an order it does not know; the player picks
-/// `cut_seed` seeing only a hiding commitment, so it cannot steer either. The
-/// dealt order is uniform as long as at least one seat used real randomness.
-pub fn deal_order(root: &[u8; 32], cut_seed: &[u8; 32]) -> Vec<u16> {
+/// This is what makes the shuffle fair without trusting the dealer. The deck
+/// (`root`) is sealed first; players then commit to seeds; the dealer fixes
+/// which bets are in; and only then are the seeds revealed. Nobody can choose
+/// their part after learning the others', so the order is uniform if any one
+/// participant's randomness is.
+pub fn deal_order(root: &[u8; 32], joint_seed: &[u8; 32]) -> Vec<u16> {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(b"blackjack:dealorder:v1");
     h.update(root);
-    h.update(cut_seed);
+    h.update(joint_seed);
     let key: [u8; 32] = h.finalize().into();
     let mut order: Vec<u16> = (0..DECK_SIZE as u16).collect();
     seeded_shuffle(&mut order, &key);

@@ -8,40 +8,53 @@ export type Outcome =
   | "dealer_bust"
   | "push"
   | "dealer_win"
-  | "player_bust";
+  | "player_bust"
+  | "dealer_forfeit"
+  | "player_forfeit";
+
+/** What everybody clones to sit at the same table. */
+export type TableSpec = {
+  network_seed: string;
+  properties: { dealer: string; players: string[]; move_timeout_secs: number };
+};
 
 export type ActKind = "hit" | "stand" | "double";
 
-export type HandResultView = {
-  outcome: Outcome;
-  delta: number;
-  player_total: number;
-  dealer_total: number;
+export type Phase = "waiting" | "betting" | "shuffling" | "playing" | "settled" | "disputed";
+
+export type SeatView = {
+  player: Uint8Array;
+  bet: number | null;
+  cards: Card[];
+  doubled: boolean;
+  status: "out" | "card" | "deciding" | "done";
+  /** the step number this player's next decision takes */
+  step: number;
+  timed_out: boolean;
+  /** when a deciding player will be stood, ms since epoch */
+  deadline: number | null;
+  outcome: Outcome | null;
+  delta: number | null;
 };
 
 export type RoundView = {
-  commit_root: number[] | null;
-  commit_hash: Uint8Array | null;
-  bet_hash: Uint8Array | null;
-  bet_amount: number | null;
-  /** the player's 32-byte contribution to the shuffle */
-  cut_seed: number[] | null;
-  player_cards: Card[];
-  dealer_up: Card | null;
+  phase: Phase;
+  i_am_dealer: boolean;
+  /** index into `seats` */
+  my_seat: number | null;
+  seats: SeatView[];
   dealer_cards: Card[];
-  hole_revealed: boolean;
-  actions: ActKind[];
-  settled: HandResultView | null;
-  settle_claims: number;
-  settle_dispute: boolean;
+  hole_down: boolean;
+  dealer_total: number;
   shoe_revealed: boolean;
-  commit_is_mine: boolean;
-  bet_is_mine: boolean;
+  betting_closes: number | null;
+  /** when the dealer defaults, if the round is waiting on it */
+  dealer_deadline: number | null;
+  can_claim: boolean;
 };
 
-export type HandSummary = {
+export type RoundSummary = {
   round: number;
-  seat: "player" | "dealer";
   bet: number | null;
   outcome: Outcome | null;
   delta: number | null;
@@ -53,16 +66,8 @@ export type HandSummary = {
 export type History = {
   starting_chips: number;
   balance: number;
-  hands: HandSummary[];
+  rounds: RoundSummary[];
 };
-
-export type DealerStep =
-  | { step: "committed" }
-  | { step: "dealt"; seq: number }
-  | { step: "claimed" }
-  | { step: "revealed" }
-  | { step: "waiting_on_player" }
-  | { step: "idle" };
 
 export const RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
 export const SUITS = ["♣", "♦", "♥", "♠"]; // C D H S
@@ -94,57 +99,11 @@ export function handTotal(cards: Card[]): { total: number; soft: boolean; bust: 
 
 export const OUTCOME_TEXT: Record<Outcome, string> = {
   player_blackjack: "Blackjack",
-  player_win: "You win",
-  dealer_bust: "Dealer busts — you win",
+  player_win: "Win",
+  dealer_bust: "Dealer busts",
   push: "Push",
   dealer_win: "Dealer wins",
   player_bust: "Bust",
-};
-
-export type TablePhase =
-  | "waiting_for_shoe"
-  | "betting"
-  | "dealing"
-  | "player_turn"
-  | "awaiting_card"
-  | "dealer_turn"
-  | "settling"
-  | "dispute"
-  | "settled";
-
-/** Project a `RoundView` snapshot onto a coarse phase for the UI. */
-export function derivePhase(v: RoundView | null): TablePhase {
-  if (!v) return "waiting_for_shoe";
-  if (v.settled) return "settled";
-  if (v.settle_dispute) return "dispute";
-  if (v.settle_claims >= 1) return "settling";
-  if (v.commit_root == null) return "waiting_for_shoe";
-  if (v.bet_amount == null) return "betting";
-  if (v.player_cards.length < 2) return "dealing";
-
-  const pv = handTotal(v.player_cards);
-  const hits = v.actions.filter((a) => a === "hit" || a === "double").length;
-  const draws = v.player_cards.length - 2;
-  const lastStand = v.actions[v.actions.length - 1] === "stand";
-  const doubled = v.actions.includes("double");
-  // Only a two-card 21 ends the turn by itself; after a hit to 21 the player
-  // still has to stand, and the dealer waits for it.
-  const natural = v.player_cards.length === 2 && pv.total === 21;
-  const playerDone = lastStand || doubled || pv.bust || natural;
-
-  if (!playerDone && hits > draws) return "awaiting_card";
-  if (!playerDone && !v.hole_revealed) return "player_turn";
-  return "dealer_turn";
-}
-
-export const PHASE_HINT: Record<TablePhase, string> = {
-  waiting_for_shoe: "Waiting for the house to seal a shoe",
-  betting: "Place your bet",
-  dealing: "Dealing",
-  player_turn: "Your move",
-  awaiting_card: "Dealing your card",
-  dealer_turn: "Dealer plays",
-  settling: "Confirm the result to settle",
-  dispute: "The two results disagree",
-  settled: "Hand settled",
+  dealer_forfeit: "Dealer quit: paid",
+  player_forfeit: "Went quiet: lost",
 };
