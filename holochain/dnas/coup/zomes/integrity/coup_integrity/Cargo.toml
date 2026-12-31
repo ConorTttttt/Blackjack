@@ -1,0 +1,17 @@
+[package]
+name = "coup_integrity"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Integrity zome for the coup DNA (Dragon Tiger and Baccarat): entry/link types and the validate() callback that enforces the rules."
+
+[lib]
+name = "coup_integrity"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hdi = { workspace = true }
+holochain_serialized_bytes = { workspace = true }
+serde = { workspace = true }
+blackjack-core = { workspace = true }
+coup-core = { workspace = true }

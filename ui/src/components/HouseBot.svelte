@@ -2,7 +2,8 @@
   import { onMount } from "svelte";
   import { copy } from "../lib/hash";
   import type { Table } from "../lib/client.svelte";
-  import { runHouse } from "../lib/matchmaking.mjs";
+  import { GAMES, runHouse } from "../lib/matchmaking.mjs";
+  import type { GameId, HouseGame } from "../lib/types";
 
   let {
     table,
@@ -10,13 +11,15 @@
     onLeave,
   }: {
     table: Table;
-    /** a private game to deal; without one, deal to the public lobby */
-    game?: { code: string; size: number } | null;
+    /** a private game to deal; without one, deal every game to the public lobby */
+    game?: HouseGame | null;
     onLeave?: () => void;
   } = $props();
 
   let log = $state<string[]>([]);
-  let waiting = $state(0);
+  /** per game, as each has its own offer out */
+  let queues = $state<Partial<Record<GameId, number>>>({});
+  let waiting = $derived(Object.values(queues).reduce((a, b) => a + b, 0));
   let startNow = $state(false);
   let opened = $state(false);
   let copied = $state(false);
@@ -27,7 +30,7 @@
   }
 
   async function copyLink() {
-    if (game && (await copy(table.shareLink(game.code)))) {
+    if (game?.code && (await copy(table.shareLink(game.code)))) {
       copied = true;
       setTimeout(() => (copied = false), 1200);
     }
@@ -38,15 +41,19 @@
   onMount(() => {
     let alive = true;
     note("house open");
-    runHouse({
-      client: table.client,
-      code: game?.code,
-      size: game?.size,
-      startNow: () => startNow,
-      onWaiting: (n) => (waiting = n),
-      cancelled: () => !alive,
-      log: note,
-    }).catch((e) => note(`error: ${String((e as Error)?.message ?? e)}`));
+    for (const g of game ? [game.game] : (Object.keys(GAMES) as GameId[])) {
+      const tell = (line: string) => note(`${GAMES[g].name}: ${line}`);
+      runHouse({
+        client: table.client,
+        game: g,
+        code: game?.code,
+        size: game?.size,
+        startNow: () => startNow,
+        onWaiting: (n) => (queues[g] = n),
+        cancelled: () => !alive,
+        log: tell,
+      }).catch((e) => tell(`error: ${String((e as Error)?.message ?? e)}`));
+    }
     return () => {
       alive = false;
     };
@@ -67,7 +74,7 @@
 
   {#if game && !opened}
     <div class="share">
-      <span class="field-label">Share this code with your players:</span>
+      <span class="field-label">Share this {GAMES[game.game].name} code with your players:</span>
       <div class="code">{game.code}</div>
       <div class="row">
         <button class="chip" type="button" onclick={copyLink}>

@@ -1,12 +1,16 @@
 <script lang="ts">
   import type { Table } from "../lib/client.svelte";
-  import { OUTCOME_TEXT } from "../lib/types";
+  import { COUP_OUTCOME_TEXT, OUTCOME_TEXT, SIDE_TEXT, type RoundSummary } from "../lib/types";
 
   let { table }: { table: Table } = $props();
   let h = $derived(table.history);
   let net = $derived(h ? h.balance - h.starting_chips : 0);
 
   const fmt = (n: number) => n.toLocaleString();
+  const outcome = (r: RoundSummary) =>
+    r.outcome ? { ...OUTCOME_TEXT, ...COUP_OUTCOME_TEXT }[r.outcome] : "Sat out";
+  const wager = (r: RoundSummary) =>
+    r.bet == null ? "—" : `bet ${fmt(r.bet)}${r.side ? ` on ${SIDE_TEXT[r.side]}` : ""}`;
   const when = (ms: number) =>
     ms > 0 ? new Date(ms).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "—";
 </script>
@@ -38,7 +42,7 @@
     {#each [...h.rounds].reverse() as hand (hand.round)}
       <div class="hrow">
         <span class="rnd mono">#{hand.round}</span>
-        <span class="bet">{hand.bet != null ? `bet ${fmt(hand.bet)}` : "—"}</span>
+        <span class="bet">{wager(hand)}{hand.winner ? ` · ${SIDE_TEXT[hand.winner]} won` : ""}</span>
         {#if hand.disputed}
           <span class="pill danger">dispute</span>
         {:else if hand.settled}
@@ -47,7 +51,7 @@
             class:ok={(hand.delta ?? 0) > 0}
             class:danger={(hand.delta ?? 0) < 0}
           >
-            {hand.outcome ? OUTCOME_TEXT[hand.outcome] : "Sat out"}
+            {outcome(hand)}
           </span>
         {:else}
           <span class="pill warn">in progress</span>

@@ -61,7 +61,7 @@ ipcMain.handle("start-house", (_event, game) =>
   startHouseBot({
     adminUrl: `ws://127.0.0.1:${adminPort}`,
     happPath: /* path to the plain .happ Kangaroo unpacked from the webhapp */,
-    game, // { code, size } for a private game; absent for the public lobby
+    game, // { game, code, size }; no code means the public lobby
   }),
 );
 ```
@@ -74,7 +74,7 @@ contextBridge.exposeInMainWorld("house", {
 });
 ```
 
-The UI calls `window.house.start()` for quick play, and offers "Computer deals, I
+The UI calls `window.house.start({ game })` for quick play, and offers "Computer deals, I
 play" for private games only when `window.house` exists. In the browser / `hc-spin`
 dev loop it does not; there, another window deals.
 

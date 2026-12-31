@@ -8,11 +8,12 @@
  *
  *   HC_ADMIN_URL=ws://127.0.0.1:PORT  node ui/scripts/dealer-bot.mjs
  *
- * Optional: HC_APP_ID (default "blackjack").
+ * Optional: HC_APP_ID (default "blackjack"); HC_GAMES, a comma-separated subset
+ * of "blackjack,dragon_tiger,baccarat" (default: all).
  */
 
 import { AdminWebsocket, AppWebsocket } from "@holochain/client";
-import { runHouse } from "../src/lib/matchmaking.mjs";
+import { GAMES, runHouse } from "../src/lib/matchmaking.mjs";
 
 const APP_ID = process.env.HC_APP_ID ?? "blackjack";
 
@@ -25,11 +26,19 @@ async function main() {
   const { token } = await admin.issueAppAuthenticationToken({ installed_app_id: APP_ID });
   const client = await AppWebsocket.connect({ url: new URL(`ws://127.0.0.1:${port}`), wsClientOptions: { origin: APP_ID }, token });
   console.log(`house open — app "${APP_ID}"`);
-  await runHouse({
-    client,
-    log: console.log,
-    authorize: (cellId) => admin.authorizeSigningCredentials(cellId),
-  });
+  const games = process.env.HC_GAMES?.split(",") ?? Object.keys(GAMES);
+  const unknown = games.filter((g) => !GAMES[g]);
+  if (unknown.length) throw new Error(`HC_GAMES: no such game: ${unknown.join(", ")}`);
+  await Promise.all(
+    games.map((game) =>
+      runHouse({
+        client,
+        game,
+        log: (line) => console.log(`${game}: ${line}`),
+        authorize: (cellId) => admin.authorizeSigningCredentials(cellId),
+      }),
+    ),
+  );
 }
 
 main().catch((e) => {

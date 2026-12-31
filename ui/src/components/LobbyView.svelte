@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { GAMES } from "../lib/matchmaking.mjs";
   import type { Table } from "../lib/client.svelte";
 
   let {
@@ -11,7 +12,9 @@
 <div class="empty-hero">
   {#if table.searching}
     <div class="lead">
-      {table.searching.code ? "Waiting for the table to open" : "Looking for a table"}
+      {table.searching.code
+        ? `Waiting for the ${GAMES[table.game].name} table to open`
+        : `Looking for a ${GAMES[table.game].name} table`}
     </div>
     <div class="sub">
       {#if table.searching.code}
@@ -24,7 +27,7 @@
     <button type="button" onclick={() => table.cancelSearch()}>Cancel</button>
   {:else}
     <div class="lead">Find a table</div>
-    <div class="sub">Up to five players against one dealer, at a table nobody else can join.</div>
+    <div class="sub">Blackjack, Dragon Tiger or Baccarat. Up to five players against one dealer, at a table nobody else can join.</div>
     <div class="row">
       <button class="primary" type="button" onclick={onNew}>New table</button>
       <button type="button" onclick={onBecomeHouse}>Run the house</button>

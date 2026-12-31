@@ -16,7 +16,7 @@
  *
  * and in the preload: `contextBridge.exposeInMainWorld("house", {
  *   start: (game) => ipcRenderer.invoke("start-house", game) })`, called from
- *   NewTableDialog. `game` is `{ code, size }` for a private game, else absent.
+ *   NewTableDialog. `game` is `{ game, code, size }`; no `code` means the public lobby.
  */
 
 import { AdminWebsocket, AppWebsocket } from "@holochain/client";
@@ -25,17 +25,18 @@ import { runHouse } from "./matchmaking.mjs";
 
 const HOUSE_APP_ID = "blackjack-house";
 
-/** Games already being dealt, by code ("" is the public lobby). */
+/** Games already being dealt, by game and code (no code is the public lobby). */
 const dealing = new Set();
 let connection = null;
 
 /**
- * @param {{ adminUrl: string, happPath: string, game?: { code: string, size: number } }} opts
+ * @param {{ adminUrl: string, happPath: string, game?: { game?: string, code?: string, size?: number } }} opts
  *   `happPath` — the plain `.happ` (unzip it out of the `.webhapp`, or ship it
  *   alongside). Kangaroo already has it on disk.
  */
 export async function startHouseBot({ adminUrl, happPath, game }) {
-  const key = game?.code ?? "";
+  const kind = game?.game ?? "blackjack";
+  const key = `${kind}:${game?.code ?? ""}`;
   if (dealing.has(key)) return;
   dealing.add(key);
   try {
@@ -43,6 +44,7 @@ export async function startHouseBot({ adminUrl, happPath, game }) {
     const { admin, client } = await connection;
     await runHouse({
       client,
+      game: kind,
       code: game?.code,
       size: game?.size,
       authorize: (cellId) => admin.authorizeSigningCredentials(cellId),

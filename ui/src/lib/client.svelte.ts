@@ -15,26 +15,31 @@ import {
   encodeHashToBase64,
 } from "@holochain/client";
 import {
+  CODE_LENGTH,
+  GAMES,
   caller,
   currentRound,
   findTable,
+  gameOfCode,
+  gameOfView,
   openLobby,
   openTable,
 } from "./matchmaking.mjs";
-import type { ActKind, History, RoundView } from "./types";
+import type { ActKind, CoupView, GameId, History, RoundView, Side } from "./types";
 
 /**
- * Human-shareable game code: 12 chars (60 bits), no easily-confused glyphs.
+ * Human-shareable game code: 12 chars (60 bits), no easily-confused glyphs,
+ * after the letter that says which game it is (none for Blackjack).
  * The code is the only thing keeping strangers off a private table, so it has
  * to be too long to guess.
  */
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-export function newCode(len = 12): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(len));
-  return Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
+export function newCode(game: GameId): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(CODE_LENGTH));
+  return GAMES[game].code + Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
 }
 function normCode(c: string): string {
-  return c.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
+  return c.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, CODE_LENGTH + 1);
 }
 
 function isDepMissing(err: unknown): boolean {
@@ -66,7 +71,12 @@ export class Table {
   searching = $state<{ code: string | null } | null>(null);
 
   round = $state(0);
+  /** the round at a Blackjack table... */
   view = $state<RoundView | null>(null);
+  /** ...or at a Dragon Tiger or Baccarat one */
+  coup = $state<CoupView | null>(null);
+  /** what is played where we sit, or was last looked for */
+  game = $state<GameId>("blackjack");
   history = $state<History | null>(null);
   loading = $state(true);
   peers = $state<number | null>(null);
@@ -123,17 +133,19 @@ export class Table {
   // ---- finding a table ----------------------------------------------
 
   /** Wait for a seat: at a friend's table given its `code`, else at any. */
-  async find(code: string | null = null) {
+  async find(game: GameId, code: string | null = null) {
+    this.game = game;
     const search = ++this.#search;
     const cancelled = () => search !== this.#search;
     this.searching = { code };
     this.lastError = null;
     try {
-      const zome = caller(this.client, await openLobby(this.client, code));
+      const zome = caller(this.client, await openLobby(this.client, code, game));
       const spec = await findTable({
         call: (fn, payload) => withRetry(() => zome(fn, payload)),
         me: this.myPubKeyB64,
         code,
+        game,
         cancelled,
       });
       if (spec && !cancelled()) await this.sitAt(await openTable(this.client, spec));
@@ -148,10 +160,12 @@ export class Table {
   }
 
   private async sitAt(cell: string) {
-    const round = await currentRound(caller(this.client, cell));
+    const zome = caller(this.client, cell);
+    const round = await currentRound(zome);
+    this.game = gameOfView(await zome("get_round", round));
     this.cell = cell;
     this.round = round;
-    this.view = null;
+    this.clearRound();
     this.history = null;
     this.#historyForRound = -1;
     this.setUrl("table", cell);
@@ -162,9 +176,14 @@ export class Table {
   /** Back to the lobby. A hand left unfinished will stand on what it has. */
   leaveTable() {
     this.cell = null;
-    this.view = null;
+    this.clearRound();
     this.history = null;
     this.setUrl("table", null);
+  }
+
+  private clearRound() {
+    this.view = null;
+    this.coup = null;
   }
 
   private setUrl(key: "table" | "join", value: string | null) {
@@ -179,7 +198,9 @@ export class Table {
   async joinGame(codeInput: string) {
     const code = normCode(codeInput);
     if (!code) throw new Error("enter a game code");
-    await this.find(code);
+    const game = gameOfCode(code);
+    if (!game) throw new Error("that is not a game code");
+    await this.find(game, code);
   }
 
   shareLink(code: string): string {
@@ -224,9 +245,10 @@ export class Table {
     }
     const { cell, round } = this;
     try {
-      const view = await this.call<RoundView>("get_round", round);
+      const view = await this.call<RoundView | CoupView>("get_round", round);
       if (cell !== this.cell || round !== this.round) return; // moved on meanwhile
-      this.view = view;
+      if ("game" in view) this.coup = view;
+      else this.view = view;
       this.lastError = null;
       const mine = view.my_seat == null ? null : view.seats[view.my_seat];
       if (view.phase === "shuffling" && mine?.bet != null) {
@@ -273,8 +295,9 @@ export class Table {
 
   // ---- player actions --------------------------------------------------
 
-  async placeBet(amount: number) {
-    await this.act("place_bet", { round: this.round, amount });
+  /** `side` is for Dragon Tiger and Baccarat, where a bet backs a hand. */
+  async placeBet(amount: number, side?: Side) {
+    await this.act("place_bet", { round: this.round, amount, ...(side && { side }) });
   }
 
   async move(action: ActKind) {
@@ -306,7 +329,7 @@ export class Table {
 
   nextRound() {
     this.round += 1;
-    this.view = null;
+    this.clearRound();
     void this.refresh();
     void this.refreshHistory();
   }

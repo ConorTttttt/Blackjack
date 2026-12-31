@@ -1,19 +1,21 @@
 <script lang="ts">
   import Header from "./components/Header.svelte";
+  import CoupTable from "./components/CoupTable.svelte";
   import TableView from "./components/TableView.svelte";
   import HistoryView from "./components/HistoryView.svelte";
   import HouseBot from "./components/HouseBot.svelte";
   import LobbyView from "./components/LobbyView.svelte";
   import NewTableDialog from "./components/NewTableDialog.svelte";
   import { Table } from "./lib/client.svelte";
+  import type { HouseGame } from "./lib/types";
 
   const params = new URLSearchParams(location.search);
 
   let table = $state<Table | null>(null);
   let connectError = $state<string | null>(null);
   let dealing = $state(params.has("house"));
-  /** the private game being dealt, if any */
-  let game = $state<{ code: string; size: number } | null>(null);
+  /** the private game being dealt, if any; otherwise the house is public */
+  let game = $state<HouseGame | null>(null);
   let dialogOpen = $state(false);
   let nav = $state<"table" | "history">("table");
 
@@ -63,6 +65,8 @@
     />
   {:else if nav === "history"}
     <HistoryView {table} />
+  {:else if table.cell && table.game !== "blackjack"}
+    <CoupTable {table} />
   {:else if table.cell}
     <TableView {table} />
   {:else}

@@ -1,8 +1,7 @@
 <script lang="ts">
   import { newCode, type Table } from "../lib/client.svelte";
-  import { MAX_PLAYERS } from "../lib/matchmaking.mjs";
-
-  type Game = { code: string; size: number };
+  import { GAMES, MAX_PLAYERS } from "../lib/matchmaking.mjs";
+  import type { GameId, HouseGame } from "../lib/types";
 
   let {
     table,
@@ -11,16 +10,19 @@
   }: {
     table: Table;
     /** deal a private game from this window */
-    onDeal: (game: Game) => void;
+    onDeal: (game: HouseGame) => void;
     onClose: () => void;
   } = $props();
 
   /** The desktop app can run a dealer alongside the player. */
-  const house = (window as unknown as { house?: { start: (game?: Game) => void } }).house;
+  const house = (window as unknown as { house?: { start: (game: HouseGame) => void } }).house;
 
   let el: HTMLDialogElement;
   let joinCode = $state("");
   let size = $state(2);
+  // svelte-ignore state_referenced_locally — start from the last game played
+  let game = $state<GameId>(table.game);
+  const games = Object.entries(GAMES) as [GameId, (typeof GAMES)[GameId]][];
 
   $effect(() => {
     el.showModal();
@@ -29,25 +31,25 @@
   // The search runs on after the dialog closes; the lobby shows the wait.
   function find(code: string | null) {
     table.leaveTable();
-    const search = code ? table.joinGame(code) : table.find();
+    const search = code ? table.joinGame(code) : table.find(game);
     void search.catch((e) => (table.lastError = String(e?.message ?? e)));
     el.close();
   }
 
   function quickPlay() {
-    house?.start();
+    house?.start({ game });
     find(null);
   }
 
   function playPrivate() {
-    const code = newCode();
-    house?.start({ code, size });
+    const code = newCode(game);
+    house?.start({ game, code, size });
     find(code);
   }
 
   function dealPrivate() {
     table.leaveTable();
-    onDeal({ code: newCode(), size });
+    onDeal({ game, code: newCode(game), size });
     el.close();
   }
 </script>
@@ -61,10 +63,23 @@
     <button class="ghost" type="button" onclick={() => el.close()}>Close ✕</button>
   </div>
 
+  <div class="row games" role="group" aria-label="Game">
+    {#each games as [key, g] (key)}
+      <button
+        class:primary={game === key}
+        aria-pressed={game === key}
+        type="button"
+        onclick={() => (game = key)}
+      >
+        {g.name}
+      </button>
+    {/each}
+  </div>
+
   <div class="choices">
     <button class="card choice" type="button" onclick={quickPlay}>
       <strong>Quick play</strong>
-      <span class="sub">Sit down with whoever is around, at the next public table.</span>
+      <span class="sub">Sit down with whoever is around, at the next public {GAMES[game].name} table.</span>
     </button>
 
     <div class="card choice join">
@@ -87,12 +102,13 @@
 
     <div class="card choice join">
       <strong>Join with a code</strong>
+      <span class="sub">The code also says which game it is.</span>
       <div class="row">
         <input
           placeholder="ABCD2345EFGH"
           bind:value={joinCode}
           oninput={() => (joinCode = joinCode.toUpperCase())}
-          maxlength="12"
+          maxlength="13"
         />
         <button
           class="primary"
@@ -108,6 +124,10 @@
 </dialog>
 
 <style>
+  .games {
+    flex-wrap: wrap;
+    margin-bottom: 0.8rem;
+  }
   .choices {
     display: grid;
     gap: 0.6rem;

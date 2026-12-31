@@ -1,0 +1,14 @@
+manifest_version: '0'
+name: coup
+integrity:
+  network_seed: null
+  properties: null
+  zomes:
+    - name: coup_integrity
+      path: ../../../target/wasm32-unknown-unknown/release/coup_integrity.wasm
+coordinator:
+  zomes:
+    - name: coup
+      path: ../../../target/wasm32-unknown-unknown/release/coup.wasm
+      dependencies:
+        - name: coup_integrity

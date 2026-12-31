@@ -1,6 +1,7 @@
 <script lang="ts">
   import AgentBadge from "./AgentBadge.svelte";
   import { theme } from "../lib/theme.svelte";
+  import { GAMES } from "../lib/matchmaking.mjs";
   import type { Table } from "../lib/client.svelte";
 
   let {
@@ -27,7 +28,7 @@
 <header class="app-header">
   <div class="zone left">
     <span class="dot" class:offline={!table}></span>
-    <strong>Blackjack</strong>
+    <strong>{table?.cell ? GAMES[table.game].name : "Card tables"}</strong>
     {#if context}<span class="pill accent">{context}</span>{/if}
   </div>
 

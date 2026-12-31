@@ -9,11 +9,13 @@
     holeDown = false,
     /** several of these share a row: draw them smaller */
     small = false,
-  }: { cards?: Card[]; label: string; holeDown?: boolean; small?: boolean } = $props();
+    /** for games that do not count as Blackjack does */
+    total = undefined,
+  }: { cards?: Card[]; label: string; holeDown?: boolean; small?: boolean; total?: number | null } = $props();
 
-  let v = $derived(handTotal(cards));
+  let v = $derived(total === undefined ? handTotal(cards) : { total: total ?? 0, soft: false, bust: false });
   let score = $derived(
-    cards.length === 0
+    cards.length === 0 || total === null
       ? "—"
       : v.bust
         ? `${v.total} · BUST`
