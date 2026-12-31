@@ -29,7 +29,7 @@
 <header class="app-header">
   <div class="zone left">
     <span class="dot" class:offline={!table}></span>
-    <strong>{table?.cell ? GAMES[table.game].name : "Card tables"}</strong>
+    <strong>{table?.cell ? GAMES[table.game].name : "Casino"}</strong>
     {#if context}<span class="pill accent">{context}</span>{/if}
   </div>
 

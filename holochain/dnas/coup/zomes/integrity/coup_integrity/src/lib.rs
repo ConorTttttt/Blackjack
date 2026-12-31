@@ -1,7 +1,8 @@
-//! Integrity zome for the coup DNA: Dragon Tiger and Baccarat.
+//! Integrity zome for the coup DNA: Dragon Tiger, Baccarat, Andar Bahar and
+//! Roulette.
 //!
 //! The same DNA plays two parts, told apart by its properties:
-//! - **lobby** (no properties): dealers post offers for either game, players
+//! - **lobby** (no properties): dealers post offers for any of the games, players
 //!   accept them. No cards are ever dealt here.
 //! - **table** ([`TableProps`]): one clone per match, for one game, one dealer
 //!   and up to five players. The seats are part of the DNA hash, and nothing
@@ -31,7 +32,9 @@ use blackjack_core::{
     deal_order, is_legal_deck, joint_seed, reveal_matches_root, seed_hash, Card, DECK_SIZE,
     MAX_PLAYERS,
 };
-use coup_core::{dealer_defaults, seed_withheld, settle, BetResult, Coup, Game, Side, MAX_CARDS};
+use coup_core::{
+    check_stakes, dealer_defaults, seed_withheld, settle, BetResult, Coup, Game, Stake,
+};
 
 // ---------------------------------------------------------------- the seats
 
@@ -168,16 +171,12 @@ pub struct ShoeCommit {
     pub deck_count: u16,
 }
 
-/// Largest wager, so payouts can never overflow.
-pub const MAX_BET: u32 = 1_000_000;
-
 /// A player's wager, with a commitment to their part of the shuffle.
 #[hdk_entry_helper]
 #[derive(Clone)]
 pub struct Bet {
     pub round: u32,
-    pub amount: u32,
-    pub side: Side,
+    pub stakes: Vec<Stake>,
     /// `seed_hash(seed)`. The seed stays hidden until the dealer has fixed which
     /// bets are in; otherwise the dealer, who knows the deck, could pick the set
     /// of bets that suits it.
@@ -217,8 +216,8 @@ pub struct Deal {
     pub salt: [u8; 32],
 }
 
-/// "The dealer ran out of time." Every bet whose seed was opened is paid as if
-/// it had won.
+/// "The dealer ran out of time." Everyone who opened their seed is paid the most
+/// their bet could have won.
 #[hdk_entry_helper]
 #[derive(Clone)]
 pub struct Claim {
@@ -362,8 +361,7 @@ pub fn fact<T: GameEntry>(hash: &ActionHash) -> ExternResult<Fact<T>> {
 pub struct LiveBet {
     pub hash: ActionHash,
     pub player: AgentPubKey,
-    pub amount: u32,
-    pub side: Side,
+    pub stakes: Vec<Stake>,
 }
 
 /// The bets a `RoundOpen` made live, in seat order.
@@ -385,8 +383,7 @@ pub fn open_round(open: &ActionHash) -> ExternResult<OpenRound> {
             Ok(LiveBet {
                 hash: hash.clone(),
                 player: b.author,
-                amount: b.entry.amount,
-                side: b.entry.side,
+                stakes: b.entry.stakes,
             })
         })
         .collect::<ExternResult<_>>()?;
@@ -452,7 +449,7 @@ fn results(
             result: if revealed.contains(&bet.hash) {
                 result(&bet)
             } else {
-                seed_withheld(bet.amount)
+                seed_withheld(&bet.stakes)
             },
             bet,
         })
@@ -469,11 +466,10 @@ pub fn deal_result(game: Game, d: &Deal) -> ExternResult<(Coup, Vec<SettledBet>)
     }
     let draw: Vec<Card> = deal_order(&root, &joint_seed(&seeds.values))
         .into_iter()
-        .take(MAX_CARDS)
         .map(|i| d.cards[i as usize])
         .collect();
     let coup = coup_core::deal(game, &draw);
-    let results = results(open, &seeds.bets, |b| settle(game, &coup, b.side, b.amount));
+    let results = results(open, &seeds.bets, |b| settle(game, coup.winner(), &b.stakes));
     Ok((coup, results))
 }
 
@@ -486,7 +482,7 @@ pub fn claim_result(seats: &Seats, c: &Claim) -> ExternResult<(Timestamp, Vec<Se
         Some(last) if seeds.bets.len() == open.bets.len() => seats.after(last, 1),
         _ => seats.after(open.at, 2),
     };
-    let results = results(open, &seeds.bets, |b| dealer_defaults(b.side, b.amount));
+    let results = results(open, &seeds.bets, |b| dealer_defaults(seats.game, &b.stakes));
     Ok((overdue, results))
 }
 
@@ -670,8 +666,9 @@ fn validate_table_entry(
 
         EntryTypes::Bet(b) => {
             require!(!is_dealer, "the dealer cannot bet");
-            require!((1..=MAX_BET).contains(&b.amount), "bet is out of range");
-            require!(seats.game.offers(b.side), "this game has no such bet");
+            if let Err(why) = check_stakes(seats.game, &b.stakes) {
+                return invalid(why);
+            }
             let commit = fact::<ShoeCommit>(&b.commit)?;
             require!(commit.entry.round == b.round, "bet is for a different round's shoe");
         }

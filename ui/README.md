@@ -1,6 +1,6 @@
 # Card tables UI
 
-Svelte 5 client for the `table` (Blackjack) and `coup` (Dragon Tiger, Baccarat) DNAs, built to `../holochain-ui-design-brief.md`.
+Svelte 5 client for the `table` (Blackjack) and `coup` (Dragon Tiger, Baccarat, Andar Bahar, Roulette) DNAs, built to `../holochain-ui-design-brief.md`.
 
 ## Layout
 
@@ -55,9 +55,9 @@ cd ui && nix develop ../holochain -c npm run app
 Two Electron windows open, both in the lobby (`-n 3` for a second player). In one,
 **New table → Private game → Deal from this window** and pick how many players;
 in the others, **Join with a code**. Pick the game at the top of the dialog; a code
-starting with an extra `D` or `B` is for Dragon Tiger or Baccarat, so joining needs
-no choice. Or use the public lobby: **Run the house** in
-one (or append `?house`; it deals all three games), **New table → Quick play** in the others.
+starting with an extra `D`, `B`, `A` or `R` is for Dragon Tiger, Baccarat, Andar Bahar
+or Roulette, so joining needs no choice. Or use the public lobby: **Run the house** in
+one (or append `?house`; it deals every game), **New table → Quick play** in the others.
 
 The table opens when it is full, or when the dealer presses Start; nobody can join
 after that. In Blackjack everyone plays their hand at the same time against one dealer hand. A

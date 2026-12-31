@@ -1,7 +1,21 @@
-use blackjack_core::{canonical_deck, Card};
-use coup_core::{deal, dealer_defaults, settle, winnings, Coup, Game, Outcome, Side};
+use blackjack_core::{canonical_deck, deal_order, joint_seed, shuffle_with_seed, Card};
+use coup_core::{
+    check_stakes, covers, dealer_defaults, seed_withheld, settle, winnings, Coup, Game, Hands,
+    Outcome, Side, Stake, MAX_BET,
+};
 
-/// Cards by rank name; suits are irrelevant to both games.
+fn deal(game: Game, draw: &[Card]) -> Hands {
+    match coup_core::deal(game, draw) {
+        Coup::Hands(h) => h,
+        Coup::Pocket(_) => panic!("{game:?} is played with hands"),
+    }
+}
+
+fn on(on: Side, amount: u32) -> Stake {
+    Stake { on, amount }
+}
+
+/// Cards by rank name; suits are irrelevant to the games played with hands.
 fn cards(names: &str) -> Vec<Card> {
     names
         .split_whitespace()
@@ -16,7 +30,7 @@ fn cards(names: &str) -> Vec<Card> {
 }
 
 /// Deal P B P B [third cards]; padded with cards that must not be used.
-fn baccarat(names: &str) -> Coup {
+fn baccarat(names: &str) -> Hands {
     let mut draw = cards(names);
     draw.extend(cards("9 9 9"));
     deal(Game::Baccarat, &draw)
@@ -78,7 +92,7 @@ fn payouts() {
     let pay = |game, draw: &str, side, bet| {
         let mut d = cards(draw);
         d.extend(cards("K K K K"));
-        let r = settle(game, &deal(game, &d), side, bet);
+        let r = settle(game, deal(game, &d).winner, &[on(side, bet)]);
         (r.outcome, r.delta)
     };
     use Game::*;
@@ -100,27 +114,185 @@ fn payouts() {
     assert_eq!(pay(Baccarat, "3 3 3 3", Side::Tie, 50), (Win, 400));
 }
 
-#[test]
-fn a_dealer_never_does_better_by_quitting() {
-    let deck = canonical_deck();
-    for game in [Game::DragonTiger, Game::Baccarat] {
-        let (a, b) = game.hands();
-        for i in 0..deck.len() {
-            let mut draw = deck.clone();
-            draw.rotate_left(i);
-            let coup = deal(game, &draw);
-            for side in [a, b, Side::Tie] {
-                assert!(dealer_defaults(side, 99).delta >= settle(game, &coup, side, 99).delta);
-            }
-        }
-    }
-    assert_eq!(winnings(Side::Tie, 1_000_000), 8_000_000);
+const GAMES: [Game; 4] = [Game::DragonTiger, Game::Baccarat, Game::AndarBahar, Game::Roulette];
+
+/// Every spot there is, plus some there are not.
+fn spots() -> Vec<Side> {
+    use Side::*;
+    let mut all = vec![Dragon, Tiger, Player, Banker, Tie, Andar, Bahar];
+    all.extend([Red, Black, Even, Odd, Low, High]);
+    all.extend((0..=40).map(Straight));
+    all.extend((0..=5).flat_map(|n| [Dozen(n), Column(n)]));
+    all
+}
+
+fn offered(game: Game) -> Vec<Side> {
+    spots().into_iter().filter(|s| game.offers(*s)).collect()
 }
 
 #[test]
-fn only_the_games_own_sides_can_be_backed() {
-    assert!(Game::Baccarat.offers(Side::Tie) && Game::DragonTiger.offers(Side::Tiger));
+fn a_dealer_never_does_better_by_quitting() {
+    for game in GAMES {
+        let sides = offered(game);
+        for a in &sides {
+            for b in &sides {
+                let stakes = [on(*a, 99), on(*b, 40)];
+                let stakes = if a == b { &stakes[..1] } else { &stakes[..] };
+                let owed = dealer_defaults(game, stakes);
+                assert_eq!(owed.outcome, Outcome::DealerForfeit);
+                for w in game.winners() {
+                    assert!(owed.delta >= settle(game, w, stakes).delta);
+                }
+            }
+        }
+    }
+    // Red and black cannot both win.
+    let hedged = [on(Side::Red, 50), on(Side::Black, 20)];
+    assert_eq!(dealer_defaults(Game::Roulette, &hedged).delta, 30);
+    // One chip on every pocket always loses one, which is no reason to pay up.
+    let all: Vec<_> = (0..37).map(|n| on(Side::Straight(n), 1)).collect();
+    assert_eq!(settle(Game::Roulette, Side::Straight(5), &all).delta, -1);
+    assert_eq!(dealer_defaults(Game::Roulette, &all).delta, 0);
+    assert_eq!(seed_withheld(&hedged).delta, -70);
+    assert_eq!(winnings(Side::Straight(0), MAX_BET), 35_000_000);
+}
+
+#[test]
+fn only_the_games_own_spots_can_be_backed() {
+    let count = GAMES.map(|g| offered(g).len());
+    assert_eq!(count, [3, 3, 2, 37 + 6 + 3 + 3]);
     assert!(!Game::Baccarat.offers(Side::Dragon) && !Game::DragonTiger.offers(Side::Banker));
+    assert!(!Game::AndarBahar.offers(Side::Tie) && !Game::Roulette.offers(Side::Tie));
+
+    use Side::*;
+    let check = |stakes: &[Stake]| check_stakes(Game::Roulette, stakes);
+    let err = |stakes: &[Stake]| check(stakes).unwrap_err();
+    assert_eq!(check(&[on(Red, 1), on(Straight(0), MAX_BET - 1)]), Ok(()));
+    assert!(err(&[]).contains("at least one"));
+    assert!(err(&[on(Red, 5), on(Straight(37), 5)]).contains("no such bet"));
+    assert!(err(&[on(Dozen(0), 5)]).contains("no such bet"));
+    assert!(err(&[on(Red, 5), on(Odd, 5), on(Red, 5)]).contains("only once"));
+    assert!(err(&[on(Red, 5), on(Odd, 0)]).contains("out of range"));
+    assert!(err(&[on(Red, MAX_BET), on(Odd, 1)]).contains("out of range"));
+    assert!(err(&[on(Red, u32::MAX), on(Odd, u32::MAX)]).contains("out of range"));
+}
+
+#[test]
+fn andar_bahar_deals_in_turn_until_the_joker_is_matched() {
+    let d = |s| deal(Game::AndarBahar, &cards(s));
+    let c = d("7 K 2 7 9");
+    assert_eq!((c.joker, c.first.len(), c.second.len()), (Some(cards("7")[0]), 2, 1));
+    assert_eq!(c.winner, Side::Andar);
+    let c = d("7 K 2 3 7 7");
+    assert_eq!((c.first.len(), c.second.len(), c.winner), (2, 2, Side::Bahar));
+    assert_eq!(d("7 7 7").winner, Side::Andar);
+
+    let pay = |w, side, bet| settle(Game::AndarBahar, w, &[on(side, bet)]).delta;
+    assert_eq!(pay(Side::Andar, Side::Andar, 100), 90);
+    assert_eq!(pay(Side::Andar, Side::Andar, 15), 13); // the fraction goes to the house
+    assert_eq!(pay(Side::Bahar, Side::Bahar, 100), 100);
+    assert_eq!(pay(Side::Bahar, Side::Andar, 100), -100);
+}
+
+/// The three matching cards may be anywhere in the other 51. Andar wins when the
+/// first of them is in an odd place; the published figure is 51.5%.
+#[test]
+fn andar_bahar_matches_the_published_odds_and_always_ends() {
+    let mut other = cards("2 3 4 5 6 7 8 9 10 J Q K");
+    other = other.iter().cycle().take(48).copied().collect();
+    let (mut andar, mut all) = (0u32, 0u32);
+    for i in 0..51 {
+        for j in i + 1..51 {
+            for k in j + 1..51 {
+                // Only the first match matters; deal it once per place.
+                if (j, k) == (i + 1, i + 2) {
+                    let mut draw = cards("A");
+                    draw.extend(&other[..i]);
+                    draw.extend(cards("A A A"));
+                    draw.extend(&other[i..]);
+                    assert_eq!(draw.len(), 52);
+                    let c = deal(Game::AndarBahar, &draw);
+                    assert_eq!(c.first.len() + c.second.len(), i + 1);
+                    assert_eq!(c.winner == Side::Andar, i % 2 == 0);
+                }
+                andar += u32::from(i % 2 == 0);
+                all += 1;
+            }
+        }
+    }
+    let p = f64::from(andar) / f64::from(all);
+    assert!((p - 0.515).abs() < 0.0005, "{p}");
+}
+
+#[test]
+fn every_pocket_is_as_likely_as_the_next() {
+    // Whichever pocket card comes first decides, however many blanks precede it.
+    let deck = canonical_deck();
+    let (pockets, blanks) = deck.split_at(37);
+    for n in 0..37 {
+        for before in [0, 1, 15] {
+            let mut draw = blanks[..before].to_vec();
+            draw.push(pockets[n]);
+            draw.extend(pockets.iter().rev().filter(|c| **c != pockets[n]));
+            draw.extend(&blanks[before..]);
+            assert_eq!(coup_core::deal(Game::Roulette, &draw), Coup::Pocket(n as u8));
+        }
+    }
+}
+
+/// The whole way a real spin goes: a sealed deck, dealt in the joint order.
+#[test]
+fn shuffled_decks_spin_evenly() {
+    let mut hits = [0u32; 37];
+    for i in 0..37_000u32 {
+        let mut seed = [7u8; 32];
+        seed[..4].copy_from_slice(&i.to_be_bytes());
+        let deck = shuffle_with_seed(&seed);
+        // Any 32 bytes do for the root here; only its being different matters.
+        let order = deal_order(&seed, &joint_seed(&[seed, [i as u8; 32]]));
+        let draw: Vec<Card> = order.into_iter().map(|k| deck[k as usize]).collect();
+        let Coup::Pocket(n) = coup_core::deal(Game::Roulette, &draw) else {
+            panic!("no pocket");
+        };
+        hits[n as usize] += 1;
+    }
+    // Chi-squared with 36 degrees of freedom: 68 is one chance in a thousand.
+    let chi: f64 = hits.iter().map(|h| (f64::from(*h) - 1000.0).powi(2) / 1000.0).sum();
+    assert!(chi < 68.0, "{chi}: {hits:?}");
+}
+
+#[test]
+fn roulette_keeps_the_same_edge_on_every_spot() {
+    for side in offered(Game::Roulette) {
+        // One unit a spin over all 37 pockets loses exactly one: 1/37, or 2.70%.
+        let net: i64 = Game::Roulette
+            .winners()
+            .into_iter()
+            .map(|w| settle(Game::Roulette, w, &[on(side, 1)]).delta)
+            .sum();
+        assert_eq!(net, -1, "{side:?}");
+    }
+    use Side::*;
+    let hits = |n| offered(Game::Roulette).into_iter().filter(|s| covers(*s, Straight(n))).collect::<Vec<_>>();
+    assert_eq!(hits(0), [Straight(0)]);
+    assert_eq!(hits(17), [Black, Odd, Low, Straight(17), Dozen(2), Column(2)]);
+    assert_eq!(hits(36), [Red, Even, High, Straight(36), Dozen(3), Column(3)]);
+}
+
+#[test]
+fn stakes_on_several_spots_settle_together() {
+    use Side::*;
+    let r = |w, stakes: &[Stake]| {
+        let r = settle(Game::Roulette, w, stakes);
+        (r.outcome, r.delta)
+    };
+    let bets = [on(Red, 20), on(Straight(17), 5), on(Dozen(2), 10)];
+    assert_eq!(r(Straight(17), &bets), (Outcome::Win, -20 + 175 + 20));
+    assert_eq!(r(Straight(1), &bets), (Outcome::Win, 20 - 5 - 10));
+    assert_eq!(r(Straight(0), &bets), (Outcome::Lose, -35));
+    assert_eq!(r(Straight(1), &[on(Red, 5), on(Black, 5)]), (Outcome::Push, 0));
+    let both = [on(Player, 50), on(Tie, 10)];
+    assert_eq!(settle(Game::Baccarat, Tie, &both).delta, 80);
 }
 
 /// Every way one deck can deal a baccarat coup, weighted exactly, against the

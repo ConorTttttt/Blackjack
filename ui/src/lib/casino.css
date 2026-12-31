@@ -82,6 +82,14 @@
   --felt: #1c4f86;
   --felt-deep: #0c274a;
 }
+[data-felt="andar_bahar"] {
+  --felt: #6b3278;
+  --felt-deep: #351440;
+}
+[data-felt="roulette"] {
+  --felt: #17616b;
+  --felt-deep: #0a3138;
+}
 
 h1,
 h2,
@@ -124,5 +132,7 @@ dialog h3 {
   }
   .workspace {
     padding: 0.7rem;
+    /* cards slide in from beyond the edge */
+    overflow-x: clip;
   }
 }

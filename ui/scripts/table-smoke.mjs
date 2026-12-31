@@ -124,11 +124,17 @@ try {
           break;
         }
         if (v.phase === "betting" && !bet) {
-          const side = { dragon_tiger: ["dragon", "tie"], baccarat: ["player", "banker"] }[game];
+          const side = {
+            dragon_tiger: ["dragon", "tie"],
+            baccarat: ["player", "banker"],
+            andar_bahar: ["andar", "bahar"],
+            roulette: ["red", { straight: 17 }],
+          }[game];
           await call("place_bet", {
             round,
-            amount: 10,
-            ...(side && { side: side[who === "alice" ? 0 : 1] }),
+            ...(side
+              ? { stakes: [{ on: side[who === "alice" ? 0 : 1], amount: 10 }] }
+              : { amount: 10 }),
           });
           bet = true;
         } else if (v.phase === "shuffling") {

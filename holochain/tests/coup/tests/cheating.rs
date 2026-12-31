@@ -2,7 +2,7 @@
 //! zome, which publishes entries the honest coordinator would never build.
 
 use blackjack_core::{canonical_deck, shoe_root};
-use coup_core::{Game, Side};
+use coup_core::{Game, Side, Stake, MAX_BET};
 use coup_integrity::*;
 use holochain::prelude::*;
 
@@ -50,7 +50,7 @@ async fn a_dealer_cannot_change_the_deck_or_the_draw() {
     let commit = ShoeCommit { round: 1, merkle_root: shoe_root(&stacked, &SALT), deck_count: 52 };
     let commit = t.cheat(DEALER, "raw_commit", commit).await.unwrap();
     t.sync().await;
-    let bet = Bet { round: 1, amount: BET, side: Side::Tie, seed_hash: blackjack_core::seed_hash(&SALT), commit: commit.clone() };
+    let bet = Bet { round: 1, stakes: vec![on(Side::Tie)], seed_hash: blackjack_core::seed_hash(&SALT), commit: commit.clone() };
     let bet = t.cheat(1, "raw_bet", bet).await.unwrap();
     t.sync().await;
     let open = RoundOpen { round: 1, commit, bets: vec![bet.clone()] };
@@ -72,7 +72,10 @@ async fn seeds_and_bets_are_locked_in_before_anyone_can_choose() {
     let t = Table::seated(CHEAT_DNA, Game::DragonTiger, 2, 3600).await;
     t.drive_dealer().await;
     let commit = t.held().await.commits[0].clone();
-    let bet = |amount, side| Bet { round: ROUND, amount, side, seed_hash: SALT, commit: commit.clone() };
+    let stakes = |stakes| Bet { round: ROUND, stakes, seed_hash: SALT, commit: commit.clone() };
+    let bet = |amount, on| stakes(vec![Stake { on, amount }]);
+    refused(t.cheat(1, "raw_bet", stakes(vec![])).await, "at least one stake");
+    refused(t.cheat(1, "raw_bet", stakes(vec![on(Side::Tie); 2])).await, "only once");
     refused(t.cheat(1, "raw_bet", bet(BET, Side::Player)).await, "no such bet");
     refused(t.cheat(1, "raw_bet", bet(0, Side::Tie)).await, "out of range");
     refused(t.cheat(1, "raw_bet", bet(MAX_BET + 1, Side::Tie)).await, "out of range");
@@ -106,8 +109,8 @@ async fn seeds_and_bets_are_locked_in_before_anyone_can_choose() {
     t.drive_dealer().await;
     let v = t.view(2).await;
     assert_eq!(v.phase, "settled");
-    let sides: Vec<_> = v.seats.iter().map(|s| s.side).collect();
-    assert_eq!(sides, [Some(Side::Dragon), Some(Side::Tiger)]);
+    let sides: Vec<_> = v.seats.iter().map(|s| s.stakes.clone()).collect();
+    assert_eq!(sides, [vec![on(Side::Dragon)], vec![on(Side::Tiger)]]);
     assert!(v.seats.iter().all(|s| s.delta.is_some()));
 }
 
