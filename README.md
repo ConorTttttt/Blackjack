@@ -124,6 +124,24 @@ Because it is a pure function of the blobs, gossip's unordered, duplicate
 delivery does not matter — rounds are keyed by number, deals by `seq`, actions
 by `step`.
 
+A blob's `timestamp` is only its author's claim, so it never decides anything.
+Signing two different versions of one decision is cheating instead:
+
+- two different bets for a round, or two different moves for a step, cost the
+  player every chip they have and close the table;
+- two different shoes for a round cost the dealer twice the player's stake;
+- two different `game_open` blobs from the dealer close the table, on
+  whichever terms are best for the player. Only the dealer
+  a `game_open` names can sign it, and each seat keeps to the first dealer it
+  meets.
+
+A double counts only on two cards, with chips to cover it. A `leave` counts only
+if no later round was bet on.
+
+A seat keeps its blobs in memory, so restarting or reloading during a round
+loses that round's moves. The seat then stops rather than risk contradicting
+itself, and that table has to be started again.
+
 ### Turn order
 
 The dealer's duties are entirely mechanical (seal, deal the opening four, feed

@@ -1,7 +1,9 @@
 /**
- * Pure Blackjack rules: the canonical 52-card deck, hand values, the dealer's
- * fixed drawing policy, and round settlement. No crypto, no network.
+ * Blackjack rules: the canonical 52-card deck, its shuffle, hand values, the
+ * dealer's fixed drawing policy, and round settlement. No network.
  */
+
+import { randomInt } from "./crypto.js";
 
 export const RANKS = [
   "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K",
@@ -163,11 +165,11 @@ export function settleRound(
   return { outcome: "push", ...totals, delta: 0 };
 }
 
-/** A Fisher–Yates shuffle of the canonical deck using the supplied RNG. */
-export function shuffledDeck(rng: () => number = Math.random): Card[] {
+/** A Fisher–Yates shuffle of the canonical deck, from secure randomness. */
+export function shuffledDeck(): Card[] {
   const deck = canonicalDeck();
   for (let i = deck.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
+    const j = randomInt(i + 1);
     [deck[i], deck[j]] = [deck[j]!, deck[i]!];
   }
   return deck;

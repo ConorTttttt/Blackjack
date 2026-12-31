@@ -7,6 +7,7 @@
  * engine supports: one bet, then hit / stand / double, then leave.
  */
 
+import { esc } from "./esc.js";
 import { cardLabel, handValue, type Card } from "../src/deck.js";
 import type { RoundView, TableState } from "../src/game-state.js";
 import type { TableEngine } from "../src/table-engine.js";
@@ -23,6 +24,8 @@ const OUTCOME_TEXT: Record<string, string> = {
   push: "Push",
   dealer_win: "Dealer wins",
   player_bust: "Bust",
+  player_forfeit: "Player forfeits",
+  dealer_forfeit: "Dealer forfeits — you win",
 };
 
 let staged = 0;
@@ -333,7 +336,7 @@ function provablyFair(s: TableState, a: RoundView | null): string {
         live
           ? `<div class="text-[11px] text-on-surface-variant break-all">
                <div class="uppercase tracking-widest text-outline mb-1">Round ${a!.round} shoe root</div>
-               <code class="text-primary">${a!.merkleRoot!.slice(0, 32)}…</code>
+               <code class="text-primary">${esc(a!.merkleRoot!.slice(0, 32))}…</code>
              </div>`
           : ""
       }
@@ -468,6 +471,3 @@ function clamp(n: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, n));
 }
 
-function esc(s: string): string {
-  return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-}

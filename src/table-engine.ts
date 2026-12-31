@@ -19,8 +19,8 @@ import type {
   ShoeCommit,
   ShoeReveal,
 } from "./blob-types.js";
-import { isDeal } from "./blob-types.js";
-import { randomSalt } from "./crypto.js";
+import { isDeal, isGameOpen } from "./blob-types.js";
+import { randomInt, randomSalt, verifyBlobSignature } from "./crypto.js";
 import { buildShoeTree, cardProof, type ShoeTree } from "./deck-commit.js";
 import {
   DEALER_STANDS_AT,
@@ -75,6 +75,8 @@ export class TableEngine {
   private lastSettled = -1;
   private announcedClosed = false;
   private announcedIssues = new Set<string>();
+  /** The dealer this seat plays with, once known; later claims are ignored. */
+  private dealerId: string | null = null;
 
   constructor(
     private readonly client: TableClient,
@@ -91,7 +93,15 @@ export class TableEngine {
   }
 
   state(): TableState {
-    return buildTableState(this.gameId, this.client.agentId, this.client.getBlobs());
+    const me = this.client.agentId;
+    const blobs = this.client.getBlobs();
+    if (this.opts.role === "dealer") this.dealerId = me;
+    this.dealerId ??=
+      blobs.find(
+        (b) =>
+          isGameOpen(b) && b.agentId === b.dealerId && b.playerId === me && verifyBlobSignature(b),
+      )?.agentId ?? null;
+    return buildTableState(this.gameId, me, blobs, this.dealerId);
   }
 
   /** Player: queue a wager for the current betting round. */
@@ -99,6 +109,7 @@ export class TableEngine {
     const s = this.state();
     if (this.opts.role !== "player") return { ok: false, reason: "only the player bets" };
     if (s.phase !== "betting") return { ok: false, reason: "not a betting round right now" };
+    if (this.missingOwnBet(s)) return { ok: false, reason: "you already bet this round" };
     if (amount < s.minBet || amount > s.maxBet) {
       return { ok: false, reason: `bet must be between ${s.minBet} and ${s.maxBet}` };
     }
@@ -371,7 +382,7 @@ export class TableEngine {
   // ---------------------------------------------------------------- player
 
   private playerReact(s: TableState): void {
-    if (s.phase === "betting" && this.pendingBet !== null) {
+    if (s.phase === "betting" && this.pendingBet !== null && !this.missingOwnBet(s)) {
       const amount = this.pendingBet;
       if (amount >= s.minBet && amount <= s.maxBet && amount <= s.balance) {
         this.client.publish<Bet>({
@@ -380,7 +391,7 @@ export class TableEngine {
           agentId: this.client.agentId,
           round: s.round,
           amount,
-          cutOffset: Math.floor(Math.random() * DECK_SIZE),
+          cutOffset: randomInt(DECK_SIZE),
           timestamp: Date.now(),
         });
         if (this.opts.autoBet === undefined) this.pendingBet = null;
@@ -393,6 +404,16 @@ export class TableEngine {
       if (move) this.publishAction(s, move);
       return;
     }
+  }
+
+  /**
+   * The dealer has dealt, so I bet on this round and have since lost the record
+   * of it (a restart). Betting again would contradict the first bet.
+   */
+  private missingOwnBet(s: TableState): boolean {
+    return this.client
+      .getBlobs()
+      .some((b) => isDeal(b) && b.agentId === s.dealerId && b.round === s.round);
   }
 
   private publishAction(s: TableState, action: PlayerActionKind): void {

@@ -27,7 +27,9 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { createLibp2p, dnsaddrResolver } from "libp2p";
 
 import type { GameBlob, Unsigned } from "../src/blob-types.js";
-import { canonicalJson, sha256Bytes, signingBytes } from "../src/crypto.js";
+import { nodeAccessHandler, networkKeyFor } from "../src/access.js";
+import { BlobGate } from "../src/blob-gate.js";
+import { canonicalJson, signingBytes } from "../src/crypto.js";
 import { decodeBlob } from "../src/game-state.js";
 import { ObservableBlobStore } from "../src/observable-blob-store.js";
 import { LocalStorageAgentKeyStore } from "./keystore.js";
@@ -40,22 +42,6 @@ export type BrowserClientOptions = {
   pullIntervalMs?: number;
   logLevel?: LogLevel | "silent";
 };
-
-/** Same network key the terminal client derives — this is what closes the table. */
-export function networkKeyFor(gameId: string): Uint8Array {
-  return sha256Bytes(new TextEncoder().encode(`blackjack:${gameId}`));
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
-
-function nodeAccessHandler(gameKey: Uint8Array) {
-  return async (_nodeId: string, bytes: Uint8Array): Promise<boolean> =>
-    bytes.length === 0 || bytesEqual(bytes, gameKey);
-}
 
 let loggingConfigured = false;
 async function configureLogging(level: LogLevel | "silent"): Promise<void> {
@@ -123,7 +109,7 @@ export class BrowserTableClient {
     await configureLogging(options.logLevel ?? "silent");
 
     const accessBytes = networkKeyFor(options.gameId);
-    const store = new ObservableBlobStore(new FullReplicationPolicy());
+    const store = new ObservableBlobStore(new BlobGate(options.gameId));
     const push = new AuthoredDataPush(store);
     const sync = new AuthoredDataSync(
       store,
@@ -135,7 +121,7 @@ export class BrowserTableClient {
 
     const node = await new PeerkitNodeBuilder({
       agentKeyStore: new LocalStorageAgentKeyStore(options.keyStorageKey),
-      networkAccessHandler: nodeAccessHandler(accessBytes),
+      networkAccessHandler: nodeAccessHandler(accessBytes, options.relays),
       messageHandler: async () => {},
     })
       .withNetworkAccessBytes(accessBytes)
