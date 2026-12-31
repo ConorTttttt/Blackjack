@@ -3,6 +3,7 @@
   import PlayingCard from "./PlayingCard.svelte";
   import Wheel from "./Wheel.svelte";
   import { GAMES } from "../lib/matchmaking.mjs";
+  import { copy } from "../lib/hash";
   import type { Table } from "../lib/client.svelte";
   import type { Card, GameId } from "../lib/types";
 
@@ -41,7 +42,21 @@
       line: "Three cards: play them or fold",
       cards: [{ rank: 9, suit: 3 }, { rank: 10, suit: 3 }, { rank: 11, suit: 3 }],
     },
+    {
+      game: "holdem",
+      line: "Against each other, with no dealer to trust",
+      cards: [{ rank: 0, suit: 2 }, { rank: 12, suit: 2 }],
+    },
   ];
+  let hosting = $derived(table.searching?.hosting);
+  let copied = $state(false);
+
+  async function copyLink(code: string) {
+    if (await copy(table.shareLink(code))) {
+      copied = true;
+      setTimeout(() => (copied = false), 1200);
+    }
+  }
 
   function choose(game: GameId) {
     table.game = game; // the dialog starts from it
@@ -52,22 +67,46 @@
 <div class="empty-hero">
   {#if table.searching}
     <div class="lead">
-      {table.searching.code
+      {hosting
+        ? `Waiting for players: ${hosting.waiting + 1} of ${hosting.size} here`
+        : table.searching.code
         ? `Waiting for the ${GAMES[table.game].name} table to open`
         : `Looking for a ${GAMES[table.game].name} table`}
     </div>
     <div class="sub">
-      {#if table.searching.code}
+      {#if hosting && table.searching.code}
+        Send them this code. The table opens by itself when everyone is in, and nobody can
+        join after that.
+        <div class="code">{table.searching.code}</div>
+      {:else if GAMES[table.game].peers && !table.searching.code}
+        You'll sit down as soon as somebody else wants to play.
+      {:else if table.searching.code}
         Game code <span class="mono">{table.searching.code}</span>. You'll sit down when the
         dealer opens the table.
       {:else}
         You'll sit down as soon as a dealer has a seat.
       {/if}
     </div>
-    <button type="button" onclick={() => table.cancelSearch()}>Cancel</button>
+    <div class="row">
+      {#if hosting && table.searching.code}
+        {@const code = table.searching.code}
+        <button type="button" onclick={() => copyLink(code)}>
+          {copied ? "Copied" : "Copy invite link"}
+        </button>
+        <button
+          class="primary"
+          type="button"
+          disabled={hosting.waiting === 0 || table.startNow}
+          onclick={() => (table.startNow = true)}
+        >
+          Start now
+        </button>
+      {/if}
+      <button type="button" onclick={() => table.cancelSearch()}>Cancel</button>
+    </div>
   {:else}
     <h1>Pick a table</h1>
-    <div class="sub">Up to five players against one dealer, at a table nobody else can join.</div>
+    <div class="sub">Your own table, which nobody else can join once play starts.</div>
     <div class="tiles">
       {#each tiles as t (t.game)}
         <button class="tile" type="button" data-felt={t.game} onclick={() => choose(t.game)}>
@@ -142,6 +181,14 @@
     font-family: var(--display);
     font-size: 1.8rem;
     line-height: 1.2;
+  }
+  .code {
+    margin-top: 0.6rem;
+    color: var(--accent-2);
+    font-family: var(--mono);
+    font-size: 1.5rem;
+    font-weight: 800;
+    letter-spacing: 0.1em;
   }
   .line {
     color: var(--text-dim);

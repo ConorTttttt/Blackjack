@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { copy } from "../lib/hash";
   import type { Table } from "../lib/client.svelte";
-  import { GAMES, runHouse } from "../lib/matchmaking.mjs";
+  import { GAMES, HOUSE_GAMES, runHouse } from "../lib/matchmaking.mjs";
   import type { GameId, HouseGame } from "../lib/types";
 
   let {
@@ -11,7 +11,7 @@
     onLeave,
   }: {
     table: Table;
-    /** a private game to deal; without one, deal every game to the public lobby */
+    /** a private game to deal; without one, deal every game that has a dealer to the public lobby */
     game?: HouseGame | null;
     onLeave?: () => void;
   } = $props();
@@ -41,7 +41,7 @@
   onMount(() => {
     let alive = true;
     note("house open");
-    for (const g of game ? [game.game] : (Object.keys(GAMES) as GameId[])) {
+    for (const g of game ? [game.game] : HOUSE_GAMES) {
       const tell = (line: string) => note(`${GAMES[g].name}: ${line}`);
       runHouse({
         client: table.client,

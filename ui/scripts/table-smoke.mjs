@@ -1,7 +1,8 @@
 /*
  * End-to-end check of matchmaking and the house bot against a real conductor:
  * for every game, two players and a house bot meet by game code, clone the same
- * table, and play two rounds. The games run side by side. Then the players leave,
+ * table, and play two rounds. In a game without a dealer the players meet each
+ * other instead. The games run side by side. Then the players leave,
  * and every cell opened along the way has to be closed again.
  *
  *   cd ui && nix develop ../holochain -c npm run smoke [-- baccarat ...]
@@ -15,13 +16,16 @@ import {
   GAMES,
   caller,
   cellIdOf,
+  closeCell,
   dealerOnline,
   findTable,
+  gatherPeers,
   gameOfCode,
   leaveSeat,
   openLobby,
   openTable,
   runHouse,
+  takeTurns,
 } from "../src/lib/matchmaking.mjs";
 
 const games = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(GAMES);
@@ -161,10 +165,50 @@ try {
     return spec.network_seed;
   }
 
+  /** Hold'em: alice opens the table, bob joins, and both call or check. */
+  async function playPeers(game, code, who) {
+    const client = players[who];
+    const name = `${game} · ${who}`;
+    const me = encodeHashToBase64(client.myPubKey);
+    const open = async (cell) => {
+      await authorize(await cellIdOf(client, cell));
+      return caller(client, cell);
+    };
+    const lobby = await openLobby(client, code, game);
+    const meet = { call: await open(lobby), me, code, game };
+    const spec = await (who === "alice" ? gatherPeers({ ...meet, size: 2 }) : findTable(meet));
+    const cell = await openTable(client, spec, game);
+    const call = await open(cell);
+    for (let round = 0; round < 2; round++) {
+      for (;;) {
+        await takeTurns(call, round, true);
+        const v = await call("get_round", round);
+        if (v.phase === "settled") {
+          console.log(`${name} round ${round}:`, v.seats[v.my_seat].delta, v.board.length);
+          break;
+        }
+        if (v.options) await call("act", { round, action: v.options.call > 0 ? "call" : "check" });
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+    await until(`${name}: both rounds in the history`, async () => {
+      await takeTurns(call, 1, false);
+      return (await call("get_history", null)).rounds.length === 2;
+    });
+    await leaveSeat(client, cell, 1);
+    await closeCell(client, lobby);
+    return spec.network_seed;
+  }
+
   await Promise.all(
     games.map(async (game) => {
       const code = `${GAMES[game].code}SMOKETEST234`;
       if (gameOfCode(code) !== game) throw new Error(`${code} does not say ${game}`);
+      if (GAMES[game].peers) {
+        const [a, b] = await Promise.all([playPeers(game, code, "alice"), playPeers(game, code, "bob")]);
+        if (a !== b) throw new Error("the players sat at different tables");
+        return;
+      }
       const log = (l) => console.log(`  ${game} house:`, l);
       runHouse({ client: house, game, code, size: 2, authorize, log, idleMs: 15_000 }).catch(fail);
       const [a, b] = await Promise.all([play(game, code, "alice"), play(game, code, "bob")]);
@@ -177,6 +221,7 @@ try {
   // Coming back with the same code finds the same lobby, running again.
   const code = `${GAMES[games[0]].code}SMOKETEST234`;
   const again = caller(house, await openLobby(house, code, games[0]));
+  await authorize(await cellIdOf(house, await openLobby(house, code, games[0])));
   if ((await again("open_offers", 600)).length !== 0) throw new Error("the offer is still open");
   console.log(`OK — two players settled two rounds of ${games.join(", ")}`);
   stop(0);

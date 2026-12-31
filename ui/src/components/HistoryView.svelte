@@ -8,11 +8,17 @@
 
   const fmt = (n: number) => n.toLocaleString();
   const outcome = (r: RoundSummary) =>
-    r.outcome ? { ...OUTCOME_TEXT, ...COUP_OUTCOME_TEXT }[r.outcome] : "Sat out";
+    r.outcome
+      ? { ...OUTCOME_TEXT, ...COUP_OUTCOME_TEXT }[r.outcome]
+      : r.outcome === null || !r.delta
+        ? "Sat out"
+        : r.delta > 0
+          ? "Won"
+          : "Lost";
   const spots = (s: Stake[]) =>
     s.length > 4 ? `${s.length} spots` : s.map((x) => sideText(x.on)).join(", ");
   const wager = (r: RoundSummary) =>
-    r.bet == null ? "—" : `bet ${fmt(r.bet)}${r.stakes ? ` on ${spots(r.stakes)}` : ""}`;
+    r.bet == null ? (r.bet === null ? "—" : "") : `bet ${fmt(r.bet)}${r.stakes ? ` on ${spots(r.stakes)}` : ""}`;
   const cameUp = (w: Side) =>
     typeof w === "object" && "roll" in w ? `rolled ${sideText(w)}` : `${winnerText(w)} won`;
   const when = (ms: number) =>

@@ -28,6 +28,22 @@
     el.showModal();
   });
 
+  /** Everybody plays, whoever opens the table included. */
+  let peers = $derived(GAMES[game].peers ?? false);
+  let sizes = $derived(Array.from({ length: MAX_PLAYERS }, (_, i) => i + (peers ? 2 : 1)));
+
+  function choose(key: GameId) {
+    game = key;
+    if (!sizes.includes(size)) size = 2;
+  }
+
+  function openPeers() {
+    table.leaveTable();
+    const code = newCode(game);
+    void table.find(game, code, size).catch((e) => (table.lastError = String(e?.message ?? e)));
+    el.close();
+  }
+
   // The search runs on after the dialog closes; the lobby shows the wait.
   function find(code: string | null) {
     table.leaveTable();
@@ -37,7 +53,7 @@
   }
 
   function quickPlay() {
-    house?.start({ game });
+    if (!peers) house?.start({ game });
     find(null);
   }
 
@@ -58,7 +74,7 @@
   <div class="dialog-head">
     <div>
       <h3>New table</h3>
-      <span class="field-label">Up to five players against one dealer.</span>
+      <span class="field-label">{peers ? "Two to six players against each other." : "Up to five players against one dealer."}</span>
     </div>
     <button class="ghost" style="white-space: nowrap" type="button" onclick={() => el.close()}>Close ✕</button>
   </div>
@@ -69,7 +85,7 @@
         class:primary={game === key}
         aria-pressed={game === key}
         type="button"
-        onclick={() => (game = key)}
+        onclick={() => choose(key)}
       >
         {g.name}
       </button>
@@ -84,19 +100,23 @@
 
     <div class="card choice join">
       <strong>Private game</strong>
-      <span class="sub">You get a code to share. How many players, not counting the dealer?</span>
+      <span class="sub">You get a code to share. How many players, {peers ? "counting you" : "not counting the dealer"}?</span>
       <div class="row">
-        {#each Array.from({ length: MAX_PLAYERS }, (_, i) => i + 1) as n (n)}
+        {#each sizes as n (n)}
           <button class="tiny" class:primary={size === n} type="button" onclick={() => (size = n)}>
             {n}
           </button>
         {/each}
       </div>
       <div class="row">
-        {#if house}
-          <button class="primary" type="button" onclick={playPrivate}>Computer deals, I play</button>
+        {#if peers}
+          <button class="primary" type="button" onclick={openPeers}>Open a table</button>
+        {:else}
+          {#if house}
+            <button class="primary" type="button" onclick={playPrivate}>Computer deals, I play</button>
+          {/if}
+          <button type="button" onclick={dealPrivate}>Deal from this window</button>
         {/if}
-        <button type="button" onclick={dealPrivate}>Deal from this window</button>
       </div>
     </div>
 

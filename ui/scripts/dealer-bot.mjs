@@ -14,7 +14,7 @@
  */
 
 import { AdminWebsocket, AppWebsocket } from "@holochain/client";
-import { GAMES, runHouse } from "../src/lib/matchmaking.mjs";
+import { HOUSE_GAMES, runHouse } from "../src/lib/matchmaking.mjs";
 
 const APP_ID = process.env.HC_APP_ID ?? "blackjack";
 
@@ -27,9 +27,9 @@ async function main() {
   const { token } = await admin.issueAppAuthenticationToken({ installed_app_id: APP_ID });
   const client = await AppWebsocket.connect({ url: new URL(`ws://127.0.0.1:${port}`), wsClientOptions: { origin: APP_ID }, token });
   console.log(`house open — app "${APP_ID}"`);
-  const games = process.env.HC_GAMES?.split(",") ?? Object.keys(GAMES);
-  const unknown = games.filter((g) => !GAMES[g]);
-  if (unknown.length) throw new Error(`HC_GAMES: no such game: ${unknown.join(", ")}`);
+  const games = process.env.HC_GAMES?.split(",") ?? HOUSE_GAMES;
+  const unknown = games.filter((g) => !HOUSE_GAMES.includes(g));
+  if (unknown.length) throw new Error(`HC_GAMES: no such game to deal: ${unknown.join(", ")}`);
   await Promise.all(
     games.map((game) =>
       runHouse({

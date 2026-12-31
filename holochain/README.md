@@ -1,11 +1,11 @@
 # Card tables on Holochain
 
-Blackjack, Dragon Tiger, Baccarat, Andar Bahar, Roulette, Sic Bo and Three Card
-Poker as a Holochain hApp. Design notes are in the root `README` discussion; this tree is the build.
+Blackjack, Dragon Tiger, Baccarat, Andar Bahar, Roulette, Sic Bo, Three Card
+Poker and Texas Hold'em as a Holochain hApp. Design notes are in the root `README` discussion; this tree is the build.
 
 ## Shape
 
-Three DNAs:
+Four DNAs:
 
 - **`table`** — Blackjack. One DNA, two parts, told apart by its properties:
   - *lobby* (no properties): the provisioned cell, or a clone seeded with a code
@@ -21,6 +21,8 @@ Three DNAs:
   cheating dealer forks their own source chain.
 - **`coup`** — the other six games, in the same two parts.
   See [below](#dragon-tiger-baccarat-andar-bahar-and-roulette).
+- **`holdem`** — Texas Hold'em, in the same two parts but with no dealer.
+  See [below](#texas-holdem).
 - **`casino`** (next phase) — one shared network: table discovery, the
   countersigned points ledger (buy-in / cash-out / session settle), and dealer
   reputation.
@@ -32,13 +34,15 @@ crates/blackjack-core/     pure rules + shoe Merkle commitment, ported from the
                            TypeScript `src/deck.ts` / `deck-commit.ts` / the
                            replay core of `game-state.ts`. Plain `cargo test`.
 crates/coup-core/          pure rules of the other games
-dnas/coup/                 laid out like dnas/table
+crates/holdem-core/        Hold'em: the encrypted deck, betting and hand values
+dnas/coup/, dnas/holdem/   laid out like dnas/table
 dnas/table/
   zomes/integrity/table_integrity/   entry + link types, validate()
   zomes/coordinator/table/           the mechanical dealer + player moves
   workdir/dna.yaml
 workdir/happ.yaml
-tests/                     sweettest scenarios (real DHT); tests/coup for the coup DNA
+tests/                     sweettest scenarios (real DHT); tests/coup and
+                           tests/holdem for the other DNAs
 ```
 
 ## A round of Blackjack
@@ -225,7 +229,47 @@ away from a bad one worthwhile. The limits above apply here too, and everyone's
 bet rides on the same cards, so a player colluding with the dealer who withholds
 their seed redraws the hand for the whole table.
 
-The lobby and seating code is a copy of `table_integrity`'s. Sharing it would
+## Texas Hold'em
+
+Two to six players against each other, no limit, blinds 5 and 10, 1,000 chips each.
+There is no dealer. The players shuffle and encrypt the deck in turn, and a card
+can be read only with a share from everybody dealt in, so each player's own cards
+are known to nobody else, whoever else works together. It has a DNA of its own,
+`dnas/holdem`; the cryptography and the rules are in `crates/holdem-core`.
+
+```text
+HandKey (everybody) <- HandOpen <- DeckShuffle (each seat in turn)
+  <- HoleShares (everybody) <- Move <- Move ... <- BoardShares (everybody still in)
+  <- Move ... <- Show (everybody still in) <- HandEnd
+```
+
+| Entry | Author | Validation |
+| --- | --- | --- |
+| `HandKey` | anyone who wants cards | a fresh key for this hand, with a proof that its author knows the secret |
+| `HandOpen` | whoever opened the table | follows the last `HandEnd`; the button moves on one place |
+| `DeckShuffle` | each seat in turn | a proof that it is the same cards, reordered and encrypted again |
+| `HoleShares`, `BoardShares` | everybody dealt in; everybody still in | each share proved right for that card, and due now |
+| `Move` | whoever is to act | legal; a fold brings the shares of the cards still to come |
+| `Show` | everybody still in at the end | their two cards, or nothing to give up the pot unseen |
+| `HandEnd` | anyone | the stacks everybody has now, worked out again from what it cites |
+
+- Every step but betting is done by `advance`, which the app calls on a timer.
+- **Leaving.** A hand cannot go on without everybody's shares. A player who goes
+  silent past the time limit loses what they bet and up to the size of the pot
+  again, shared among those still in. A lost connection looks the same, so it costs
+  the same. With 15 seconds to go the app checks or folds for a player who has not
+  decided, so only an app that has gone counts as leaving.
+- A claim that somebody left is ignored if they had done their part by then.
+- The one who opened the table has to start each hand. If they go, the hand can
+  finish but the table is over.
+- **The cryptography is our own code for published protocols (ElGamal over
+  Ristretto, the Terelius-Wikström shuffle proof, Chaum-Pedersen shares), and nobody
+  else has reviewed it.** Have that done before playing for anything of value.
+- As in the other games, a modified conductor can backdate an entry and its link
+  together, which can make somebody else look late. Players who tell each other
+  their cards cannot be detected either.
+
+The lobby and seating code of these DNAs is a copy of `table_integrity`'s. Sharing it would
 change that zome's wasm, and with it the Blackjack DNA hash. For the same reason,
 leave `blackjack-core` alone when working on these games: `coup-core` uses its
 deck, commitment and shuffle as they are.
@@ -258,10 +302,10 @@ cargo test -p blackjack-core -p coup-core -p holdem-core
 - [x] Dragon Tiger, Baccarat, Andar Bahar, Roulette, Sic Bo and Three Card Poker,
       covered in `tests/coup`
 - [x] credits / history, derived per table
-- [ ] Texas Hold'em between players, with nobody trusted to deal. The jointly
-      encrypted deck, the betting and the showdown are done and tested
-      (`crates/holdem-core`); its DNA and screens are not. The cryptography is our
-      own code for published protocols and nobody else has reviewed it
+- [x] Texas Hold'em between players, with nobody trusted to deal, covered in
+      `tests/holdem`
+- [ ] an outside review of the Hold'em cryptography
+- [ ] Hold'em: carrying on when whoever opened the table leaves
 - [ ] witnesses for disputes
 - [ ] joining a table that is already open
 - [ ] `casino` DNA: countersigned points ledger + table discovery

@@ -6,6 +6,7 @@
   import SicBoTable from "./components/SicBoTable.svelte";
   import TableView from "./components/TableView.svelte";
   import HistoryView from "./components/HistoryView.svelte";
+  import HoldemTable from "./components/HoldemTable.svelte";
   import HouseBot from "./components/HouseBot.svelte";
   import LobbyView from "./components/LobbyView.svelte";
   import NewTableDialog from "./components/NewTableDialog.svelte";
@@ -75,6 +76,8 @@
       <SicBoTable {table} />
     {:else if table.game === "three_card_poker"}
       <PokerTable {table} />
+    {:else if table.game === "holdem"}
+      <HoldemTable {table} />
     {:else}
       <CoupTable {table} game={table.game} />
     {/if}
