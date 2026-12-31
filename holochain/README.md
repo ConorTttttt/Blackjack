@@ -92,7 +92,9 @@ lanes no choice touches another hand, so everybody also plays at once.
 `play` gives every combination of entries an answer, so a round cannot get stuck.
 
 - A player out of time **stands** and keeps the real result.
-- A player who never opens their seed loses the stake; the rest play on.
+- A player who opens their seed too late sits the round out and gets the bet back,
+  since a dealer could have shut them out on purpose. One who never opens it loses
+  the stake. Either way the rest play on.
 - A dealer out of time, or who deals a card nobody asked for, pays every live
   bet at least its full stake (3:2 on a natural). Any player can collect for all.
 - Nobody confirms results, so refusing to confirm gains nothing.
@@ -107,10 +109,11 @@ one in a round that a player flooded with entries. That leaves:
 
 - Holochain has no shared clock, so a cheat whose modified conductor backdates both
   an entry and its link can still turn a loss into a dispute, or make another seat
-  look as if it never answered in time. Closing that needs witnesses.
+  look as if it never decided in time. Closing that needs witnesses. A bet is safe
+  from this until the cards are out, because one shut out by the clock is returned.
 - A dealer and a player working together can learn the outcome before that
-  player opens their seed, and withhold it to get one redraw, at the cost of a
-  publicly forfeited stake.
+  player opens their seed, and withhold it to get one redraw. It costs them nothing, but
+  everybody sees that the seed was late.
 - Nothing is enforced beyond the score until there is a ledger (casino DNA).
 
 ### The computer dealer

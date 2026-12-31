@@ -280,6 +280,21 @@ impl Table {
         hands(&open.hash, &round, &show.entry.reveals, &show.hash, &decisions).map(Some)
     }
 
+    /// A bet sat out because its seed came too late is returned. Its player may
+    /// have been shut out on purpose, and nobody else can tell. A seed that is
+    /// never opened loses the stake.
+    fn return_late_bets(&self, mut results: Vec<SettledBet>) -> Vec<SettledBet> {
+        let seeds = self.seeds();
+        for r in &mut results {
+            let opened = seeds.iter().any(|s| s.entry.bet == r.bet.hash);
+            if opened && r.result.outcome == Outcome::PlayerForfeit {
+                r.result.outcome = Outcome::Push;
+                r.result.delta = 0;
+            }
+        }
+        results
+    }
+
     fn judge(&self) -> ExternResult<Judgement> {
         let Some(open) = &self.open else {
             return Ok(Judgement::Open);
@@ -355,12 +370,12 @@ impl Table {
                 }
                 // An error means evidence is still on its way; look again later.
                 Ok(match deal_result(self.seats.game, &d.entry) {
-                    Ok((coup, results)) => Judgement::Settled(Some(coup), results),
+                    Ok((coup, results)) => Judgement::Settled(Some(coup), self.return_late_bets(results)),
                     Err(_) => Judgement::Open,
                 })
             }
             (_, Some(c)) => Ok(match claim_result(&self.seats, &c.entry) {
-                Ok((_, results)) => Judgement::Settled(None, results),
+                Ok((_, results)) => Judgement::Settled(None, self.return_late_bets(results)),
                 Err(_) => Judgement::Open,
             }),
             _ => Ok(Judgement::Open),
@@ -677,7 +692,8 @@ pub fn decide(DecideInput { round, play }: DecideInput) -> ExternResult<ActionHa
 }
 
 /// The one duty a player has besides betting: open their seed once betting has
-/// closed. Safe to call on a timer; returns whether it did anything.
+/// closed, however late: that still gets the bet back. Safe to call on a timer;
+/// returns whether it did anything.
 #[hdk_extern]
 pub fn player_advance(round: u32) -> ExternResult<bool> {
     let t = Table::load(round)?;
@@ -685,7 +701,7 @@ pub fn player_advance(round: u32) -> ExternResult<bool> {
     let Some(open) = &t.open else {
         return Ok(false);
     };
-    if !matches!(t.judge()?, Judgement::Open) || t.seeds().iter().any(|r| r.author == me) {
+    if t.seeds().iter().any(|r| r.author == me) {
         return Ok(false);
     }
     let Some(bet) = t

@@ -356,6 +356,21 @@ impl Table {
             })
     }
 
+    /// A bet sat out because its seed came too late is returned. Its player may
+    /// have been shut out on purpose, and nobody else can tell. A seed that is
+    /// never opened loses the stake.
+    fn return_late_bets(&self, mut results: Vec<BetResult>) -> Vec<BetResult> {
+        let seeds = self.seeds();
+        for r in &mut results {
+            let opened = seeds.iter().any(|s| s.entry.bet == r.bet.hash);
+            if opened && r.result.outcome == Outcome::PlayerForfeit {
+                r.result.outcome = Outcome::Push;
+                r.result.delta = 0;
+            }
+        }
+        results
+    }
+
     fn judge(&self) -> ExternResult<Judgement> {
         if self.dealer_left_something_out() {
             return Ok(Judgement::Disputed);
@@ -369,12 +384,13 @@ impl Table {
         claims.sort_by_key(|s| (s.at, s.hash.clone()));
         for s in claims {
             // Evidence may still be on its way to us; look again next time.
-            let Ok(v) = verdict(&s.entry, &self.seats) else {
+            let Ok(mut v) = verdict(&s.entry, &self.seats) else {
                 continue;
             };
             // A settlement that leaves something out is just wrong; anyone can
             // make a proper one.
             if self.vouches_for(&s, &v) && !self.contradicts(&s, &v) {
+                v.results = self.return_late_bets(v.results);
                 return Ok(Judgement::Settled(v));
             }
         }
@@ -728,12 +744,12 @@ pub fn place_bet(input: PlaceBetInput) -> ExternResult<ActionHash> {
 }
 
 /// The one duty a player has besides playing: open their seed once betting has
-/// closed. Safe to call on a timer; returns whether it did anything.
+/// closed, however late: that still gets the bet back. Safe to call on a timer; returns whether it did anything.
 #[hdk_extern]
 pub fn player_advance(round: u32) -> ExternResult<bool> {
     let t = Table::load(round)?;
     let me = me()?;
-    let (Some(open), None) = (&t.open, &t.start) else {
+    let Some(open) = &t.open else {
         return Ok(false);
     };
     let Some(bet) = t

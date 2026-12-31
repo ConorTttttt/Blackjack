@@ -157,6 +157,16 @@ export const closeCell = (client, cell) =>
   inTurn(client, cell, () => withApp(client, () => client.disableCloneCell(cloneRef(cell))));
 
 /**
+ * Is our seed still wanted? Opening it is our half of the shuffle, and a bet
+ * lost for want of it is returned once it is open.
+ */
+export function owesSeed(view) {
+  const mine = view.seats[view.my_seat];
+  if (mine?.bet == null) return false;
+  return view.phase === "shuffling" || mine.outcome === "player_forfeit";
+}
+
+/**
  * Get up from a table: open our seed if a bet is riding on it, so that nobody
  * has to wait for us, then close the cell when the round is over.
  */
@@ -166,8 +176,8 @@ export async function leaveSeat(client, cell, round) {
   while (Date.now() < giveUp) {
     try {
       const view = await call("get_round", round);
+      if (owesSeed(view)) await call("player_advance", round);
       if (isOver(view) || view.seats[view.my_seat]?.bet == null) break;
-      if (view.phase === "shuffling") await call("player_advance", round);
     } catch {
       /* not gossiped yet; look again */
     }

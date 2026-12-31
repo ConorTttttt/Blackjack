@@ -10,6 +10,7 @@ export const MAX_PLAYERS: number;
 export function cellIdOf(client: AppClient, cell: string): Promise<[Uint8Array, Uint8Array]>;
 export function caller(client: AppClient, cell: string): Call;
 export function closeCell(client: AppClient, cell: string): Promise<void>;
+export function owesSeed(view: { phase: string; my_seat: number | null; seats: { bet: number | null; outcome: string | null }[] }): boolean;
 export function leaveSeat(client: AppClient, cell: string, round: number): Promise<void>;
 export function closeOldLobbies(client: AppClient): Promise<void>;
 export function leaveOldSeats(client: AppClient, keep?: string | null): Promise<void>;
