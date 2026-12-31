@@ -1,5 +1,5 @@
 @import "@fontsource-variable/inter";
+@import "@fontsource-variable/bodoni-moda";
 @import "./lib/holochain-ui-kit.css";
-
-/* App-specific styles layer on top of the kit; only the accent pair is meant
- * to be app-specific and it is left at the brief's default violet. */
+/* The app's own look, layered on the kit. */
+@import "./lib/casino.css";

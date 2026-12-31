@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Chip from "./Chip.svelte";
   import AgentBadge from "./AgentBadge.svelte";
   import { theme } from "../lib/theme.svelte";
   import { GAMES } from "../lib/matchmaking.mjs";
@@ -46,7 +47,7 @@
   <div class="zone right">
     {#if balance != null}
       <span class="chip credits" title="Derived credits — see History">
-        ◆ {balance.toLocaleString()}
+        <Chip value={25} size="1.1rem" bare /> {balance.toLocaleString()}
       </span>
     {/if}
     <span class="peer" class:syncing>
@@ -60,7 +61,9 @@
       <AgentBadge pubkey={table.myPubKeyB64} self />
     {/if}
     <!-- structural, not the screen's primary action -->
-    <button type="button" onclick={onNew} disabled={!table}>+ New table</button>
+    <button class="new" type="button" aria-label="New table" onclick={onNew} disabled={!table}>
+      +<span class="wide">&nbsp;New table</span>
+    </button>
   </div>
 </header>
 
@@ -86,7 +89,21 @@
     font-variant-numeric: tabular-nums;
   }
   strong {
-    font-weight: 600;
-    letter-spacing: -0.01em;
+    font-family: var(--display);
+    font-size: 1.3rem;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .new {
+    white-space: nowrap;
+  }
+  @media (max-width: 760px) {
+    .left .pill,
+    .peer-lbl,
+    .wide,
+    .right :global(.peer),
+    .right :global(.agent .lbl) {
+      display: none;
+    }
   }
 </style>

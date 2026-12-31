@@ -15,6 +15,7 @@
     "app": "hc-spin -n 2 ../holochain/workdir/blackjack.happ --ui-port 5188"
   },
   "dependencies": {
+    "@fontsource-variable/bodoni-moda": "^6.0.1",
     "@fontsource-variable/inter": "^5.1.1",
     "@holochain/client": "^0.20.8"
   },

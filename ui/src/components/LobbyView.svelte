@@ -1,12 +1,38 @@
 <script lang="ts">
+  import PlayingCard from "./PlayingCard.svelte";
   import { GAMES } from "../lib/matchmaking.mjs";
   import type { Table } from "../lib/client.svelte";
+  import type { Card, GameId } from "../lib/types";
 
   let {
     table,
     onNew,
     onBecomeHouse,
   }: { table: Table; onNew: () => void; onBecomeHouse: () => void } = $props();
+
+  // Suits are clubs, diamonds, hearts, spades; ranks count from the ace at 0.
+  const tiles: { game: GameId; line: string; cards: [Card, Card] }[] = [
+    {
+      game: "blackjack",
+      line: "Get closer to 21 than the dealer",
+      cards: [{ rank: 0, suit: 3 }, { rank: 10, suit: 2 }],
+    },
+    {
+      game: "dragon_tiger",
+      line: "One card each, high card wins",
+      cards: [{ rank: 12, suit: 0 }, { rank: 6, suit: 1 }],
+    },
+    {
+      game: "baccarat",
+      line: "Back the hand closest to 9",
+      cards: [{ rank: 8, suit: 2 }, { rank: 11, suit: 3 }],
+    },
+  ];
+
+  function choose(game: GameId) {
+    table.game = game; // the dialog starts from it
+    onNew();
+  }
 </script>
 
 <div class="empty-hero">
@@ -26,14 +52,70 @@
     </div>
     <button type="button" onclick={() => table.cancelSearch()}>Cancel</button>
   {:else}
-    <div class="lead">Find a table</div>
-    <div class="sub">Blackjack, Dragon Tiger or Baccarat. Up to five players against one dealer, at a table nobody else can join.</div>
-    <div class="row">
-      <button class="primary" type="button" onclick={onNew}>New table</button>
-      <button type="button" onclick={onBecomeHouse}>Run the house</button>
+    <h1>Pick a table</h1>
+    <div class="sub">Up to five players against one dealer, at a table nobody else can join.</div>
+    <div class="tiles">
+      {#each tiles as t (t.game)}
+        <button class="tile" type="button" data-felt={t.game} onclick={() => choose(t.game)}>
+          <span class="fan" aria-hidden="true">
+            <PlayingCard card={t.cards[0]} rot={-8} />
+            <PlayingCard card={t.cards[1]} rot={8} />
+          </span>
+          <strong>{GAMES[t.game].name}</strong>
+          <span class="line">{t.line}</span>
+        </button>
+      {/each}
     </div>
+    <button type="button" onclick={onBecomeHouse}>Run the house</button>
   {/if}
   {#if table.lastError}
     <div class="sub" style="color:var(--danger)">{table.lastError}</div>
   {/if}
 </div>
+
+<style>
+  h1 {
+    margin: 0;
+    font-size: clamp(2.2rem, 6vw, 3.4rem);
+    line-height: 1.1;
+  }
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+    gap: 1.2rem;
+    width: 100%;
+    margin: 1.4rem 0;
+  }
+  .tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 1.6rem 1rem 1.3rem;
+    border: 0.5rem solid #47271a;
+    border-radius: 1.2rem;
+    background: radial-gradient(90% 90% at 50% 25%, var(--felt), var(--felt-deep));
+    box-shadow:
+      var(--shadow),
+      inset 0 3px 12px rgba(0, 0, 0, 0.5);
+    transition: transform var(--t-enter);
+  }
+  .tile:hover {
+    background: radial-gradient(100% 100% at 50% 25%, var(--felt), var(--felt-deep));
+    transform: translateY(-4px);
+  }
+  .fan {
+    display: flex;
+    margin-bottom: 0.9rem;
+  }
+  .tile strong {
+    color: var(--ink);
+    font-family: var(--display);
+    font-size: 1.8rem;
+    line-height: 1.2;
+  }
+  .line {
+    color: var(--text-dim);
+    font-weight: 500;
+  }
+</style>

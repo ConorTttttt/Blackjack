@@ -7,8 +7,8 @@
     <script>
       // Apply the theme before first paint (brief §2.3) so there is no flash.
       try {
-        var t = localStorage.getItem("bj:theme");
-        if (!t) t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        // The room is dim unless somebody has turned the lights up.
+        var t = localStorage.getItem("bj:theme") || "dark";
         document.documentElement.dataset.theme = t;
       } catch (_) {
         document.documentElement.dataset.theme = "dark";

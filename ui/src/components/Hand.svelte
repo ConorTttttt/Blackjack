@@ -36,7 +36,7 @@
   </div>
   <div class="cards" class:bust={v.bust}>
     {#each cards as card, i (i)}
-      <PlayingCard {card} {i} rot={fan(i)} covered={i < cards.length - 1} />
+      <PlayingCard {card} {i} rot={fan(i)} />
     {/each}
     {#if holeDown}
       <PlayingCard facedown i={cards.length} rot={fan(cards.length)} />
@@ -52,7 +52,7 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 0.7rem;
+    gap: 0.3rem;
   }
   .small {
     zoom: 0.62;
@@ -63,22 +63,17 @@
     align-items: center;
   }
   .tag {
-    padding: 0.22rem 0.6rem;
-    border-radius: var(--radius-sm);
-    background: var(--panel-2);
-    border: 1px solid var(--border-strong);
-    color: var(--text);
-    font-size: 0.72rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
+    color: var(--ink);
+    font-family: var(--display);
+    font-size: 1.25rem;
+    font-weight: 700;
   }
   .score {
     min-width: 2.6rem;
     padding: 0.22rem 0.7rem;
     border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--accent) 22%, var(--panel));
-    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    background: rgba(0, 0, 0, 0.4);
+    border: 1px solid var(--border);
     color: var(--text);
     font-weight: 700;
     font-size: 0.95rem;
@@ -94,7 +89,7 @@
   }
   .cards {
     display: flex;
-    min-height: 9.6rem;
+    min-height: 8.8rem;
     padding: 0.4rem 1.4rem;
     align-items: center;
     border-radius: var(--radius);
@@ -117,8 +112,15 @@
         0 0 40px color-mix(in srgb, var(--danger) 40%, transparent);
     }
   }
+  /* where the cards will go, printed on the cloth */
   .empty-cards {
+    display: grid;
+    place-items: center;
+    width: 5.6rem;
+    height: 7.9rem;
+    border: 1.5px dashed var(--border);
+    border-radius: 0.5rem;
     color: var(--text-faint);
-    font-size: 0.85rem;
+    font-size: 0.8rem;
   }
 </style>

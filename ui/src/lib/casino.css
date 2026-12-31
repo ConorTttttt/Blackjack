@@ -1,0 +1,128 @@
+/*
+ * The casino look: retints the kit's tokens for a dim room with brass and
+ * burgundy, and adds what a card table needs. The felt looks the same whatever
+ * the theme; the theme only changes the room around it.
+ */
+
+:root {
+  --bg: #120b0a;
+  --bg-elev: #1b1210;
+  --bg-glow: #4a1019;
+  --panel: #1f1513;
+  --panel-2: #2c1f1a;
+  --border: #3a2a22;
+  --border-strong: #574034;
+  --text: #f7eedc;
+  --text-dim: #c9b69b;
+  --text-faint: #9a8770;
+  --accent: #a92438;
+  --accent-hover: #c02d44;
+  --accent-contrast: #fff6e6;
+  --accent-2: #e8c979;
+  --action: #dcb255;
+  --action-hover: #edc873;
+  --action-contrast: #211503;
+  --ok: #5fd08f;
+  --danger: #ff7a6b;
+  --shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+
+  --card-face: #fbf8f0;
+  --card-ink: #1a1618;
+  --card-ink-red: #b91c2b;
+
+  --display: "Bodoni Moda Variable", "Bodoni 72", "Didot", Georgia, serif;
+}
+
+:root[data-theme="light"] {
+  --bg: #efe4d1;
+  --bg-elev: #fdf7ea;
+  --bg-glow: #f9dcae;
+  --panel: #fdf7ea;
+  --panel-2: #f3e8d3;
+  --border: #dfceb0;
+  --border-strong: #c6ae87;
+  --text: #2b1613;
+  --text-dim: #664c40;
+  --text-faint: #816a59;
+  --accent: #8e1c2f;
+  --accent-hover: #a5253b;
+  --accent-contrast: #fff6e6;
+  --accent-2: #83590e;
+  --action: #d3a441;
+  --action-hover: #deb256;
+  --action-contrast: #211503;
+  --ok: #17774a;
+  --danger: #bb2b22;
+  --shadow: 0 18px 44px rgba(74, 44, 20, 0.22);
+
+  --card-face: #fffdf7;
+  --card-ink: #1a1618;
+  --card-ink-red: #b91c2b;
+}
+
+/* Each game has its own cloth. Everything on it reads against dark felt, so the
+ * text tokens are pinned here too. */
+[data-felt] {
+  --felt: #14694a;
+  --felt-deep: #0a3b2a;
+  --ink: #ecd08a;
+  --text: #fbf4e2;
+  --text-dim: #e2dcc4;
+  --text-faint: #c4c5a8;
+  --ok: #a5efbf;
+  --danger: #ffc4b8;
+  --border: color-mix(in srgb, var(--ink) 32%, transparent);
+  color: var(--text);
+}
+[data-felt="dragon_tiger"] {
+  --felt: #8a1f2d;
+  --felt-deep: #4a0d17;
+}
+[data-felt="baccarat"] {
+  --felt: #1c4f86;
+  --felt-deep: #0c274a;
+}
+
+h1,
+h2,
+h3,
+dialog h3 {
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 1.45rem;
+  letter-spacing: 0;
+}
+
+.play {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 2px 0 #7d5b1c;
+}
+.play:not(:disabled):active {
+  transform: translateY(2px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+
+:focus-visible {
+  outline-color: var(--accent-2);
+}
+
+/* The bar has more in it than a phone is wide. */
+@media (max-width: 760px) {
+  .app-header {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 0.6rem 0.8rem;
+  }
+  .app-header .right {
+    margin-left: auto;
+    gap: 0.25rem;
+  }
+  .app-header .center {
+    order: 3;
+    flex-basis: 100%;
+  }
+  .workspace {
+    padding: 0.7rem;
+  }
+}

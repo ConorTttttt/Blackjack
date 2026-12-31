@@ -16,8 +16,9 @@ src/
     AgentBadge.svelte        identicon + shortHash label, click-to-copy
   lib/
     holochain-ui-kit.css     the brief's token layer + component classes (§2, §4)
+    casino.css               the look: retints those tokens, plus a felt per game
     identicon.ts             dependency-free blockie SVG (§5.1)
-    theme.svelte.ts          localStorage / prefers-color-scheme, header toggle (§2.3)
+    theme.svelte.ts          localStorage, dark by default, header toggle
     hash.ts                  shortHash + copy (§5.2)
     types.ts                 wire types mirroring the coordinator zomes
     matchmaking.mjs          the games on offer, finding a table, running a house
