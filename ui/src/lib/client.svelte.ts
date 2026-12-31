@@ -18,10 +18,15 @@ import {
   CODE_LENGTH,
   GAMES,
   caller,
+  closeCell,
+  closeOldLobbies,
   currentRound,
+  dealerOnline,
   findTable,
   gameOfCode,
   gameOfView,
+  leaveOldSeats,
+  leaveSeat,
   openLobby,
   openTable,
 } from "./matchmaking.mjs";
@@ -79,6 +84,8 @@ export class Table {
   game = $state<GameId>("blackjack");
   history = $state<History | null>(null);
   loading = $state(true);
+  /** the dealer has stopped answering */
+  dealerAway = $state(false);
   peers = $state<number | null>(null);
   /** transient "published locally — propagating" note under an action */
   pending = $state<string | null>(null);
@@ -87,6 +94,9 @@ export class Table {
   #debounce: ReturnType<typeof setTimeout> | null = null;
   #historyForRound = -1;
   #search = 0;
+  #misses = 0;
+  /** the cell whose dealer we are waiting to hear from */
+  #asking: string | null = null;
 
   private constructor(client: AppClient) {
     this.client = client;
@@ -111,6 +121,8 @@ export class Table {
     const params = new URLSearchParams(location.search);
     const seat = params.get("table");
     const join = params.get("join");
+    // Before anything reopens one of them.
+    await closeOldLobbies(client).catch(() => {});
     if (seat) {
       try {
         await t.sitAt(seat);
@@ -121,10 +133,12 @@ export class Table {
       void t.joinGame(join).catch((e) => (t.lastError = cleanErr(e)));
     }
 
-    // The `table` zome emits no signals yet, so poll `get_round` on a timer as
-    // well — cheap, and the gossip-driven `scheduleRefresh` still collapses
-    // bursts once signals land (phase 2 upgrade note in holochain/README.md).
+    void leaveOldSeats(client, t.cell).catch(() => {});
+
+    // The table signals every change, but a signal can be lost, or arrive ahead
+    // of the entry it is about, so poll `get_round` on a timer as well.
     t.pollView();
+    t.watchDealer();
     await t.refresh();
     void t.refreshHistory();
     return t;
@@ -139,8 +153,10 @@ export class Table {
     const cancelled = () => search !== this.#search;
     this.searching = { code };
     this.lastError = null;
+    let lobby: string | null = null;
     try {
-      const zome = caller(this.client, await openLobby(this.client, code, game));
+      lobby = await openLobby(this.client, code, game);
+      const zome = caller(this.client, lobby);
       const spec = await findTable({
         call: (fn, payload) => withRetry(() => zome(fn, payload)),
         me: this.myPubKeyB64,
@@ -151,6 +167,10 @@ export class Table {
       if (spec && !cancelled()) await this.sitAt(await openTable(this.client, spec));
     } finally {
       if (!cancelled()) this.searching = null;
+      // Done with a private lobby, unless a newer search is in it.
+      if (code && lobby && this.searching?.code !== code) {
+        void closeCell(this.client, lobby).catch(() => {});
+      }
     }
   }
 
@@ -164,6 +184,8 @@ export class Table {
     const round = await currentRound(zome);
     this.game = gameOfView(await zome("get_round", round));
     this.cell = cell;
+    this.dealerAway = false;
+    this.#misses = 0;
     this.round = round;
     this.clearRound();
     this.history = null;
@@ -175,7 +197,9 @@ export class Table {
 
   /** Back to the lobby. A hand left unfinished will stand on what it has. */
   leaveTable() {
+    if (this.cell) void leaveSeat(this.client, this.cell, this.round).catch(() => {});
     this.cell = null;
+    this.dealerAway = false;
     this.clearRound();
     this.history = null;
     this.setUrl("table", null);
@@ -225,6 +249,28 @@ export class Table {
       setTimeout(tick, 1500);
     };
     setTimeout(tick, 1500);
+  }
+
+  /** Ask after the dealer every few seconds; two misses in a row count as gone. */
+  private watchDealer() {
+    const tick = () => {
+      const cell = this.cell;
+      if (!cell) return;
+      const heard = (online: boolean) => {
+        if (cell !== this.cell) return;
+        this.#misses = online ? 0 : this.#misses + 1;
+        this.dealerAway = this.#misses >= 2;
+      };
+      if (this.#asking === cell) return heard(false); // still no answer
+      this.#asking = cell;
+      dealerOnline(this.client, cell)
+        .then(heard)
+        .catch(() => {}) // our own trouble says nothing about the dealer
+        .finally(() => {
+          if (this.#asking === cell) this.#asking = null;
+        });
+    };
+    setInterval(tick, 5000);
   }
 
   private async call<T>(fn_name: string, payload: unknown): Promise<T> {

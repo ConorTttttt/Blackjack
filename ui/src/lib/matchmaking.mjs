@@ -28,6 +28,8 @@ export const gameOfCode = (code) =>
     ? "blackjack"
     : (Object.keys(GAMES).find((g) => GAMES[g].code === code[0]) ?? null);
 
+const roles = [...new Set(Object.values(GAMES).map((g) => g.role))];
+
 /** The role a cell belongs to: clone ids are `role.N`. */
 const roleOf = (cell) => cell.split(".")[0];
 
@@ -44,6 +46,10 @@ const PRIVATE_OFFER_SECS = 86_400;
 const FILL_MS = 10_000;
 /** A public house that has not seated us by now has probably gone. */
 const SEAT_WAIT_MS = 40_000;
+/** A table with nothing at stake for this long is over: its players have left. */
+const IDLE_MS = 600_000;
+/** From a nudge to looking, so that a burst is one look and the data is here. */
+const NUDGE_MS = 150;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const id = (hash) => Array.from(hash).join(",");
@@ -57,6 +63,8 @@ const perClient = () => {
 const queues = perClient();
 const authorized = perClient();
 const cellIds = perClient();
+/** Tables some house here is dealing, so that two never share one. */
+const dealing = perClient();
 
 /** Run `job` once everything queued earlier under `key` has finished. */
 function inTurn(client, key, job) {
@@ -119,13 +127,82 @@ function authorizeOnce(client, cellId, authorize) {
 
 const clones = (info, role) => cellsOf(info, role).filter((c) => c.clone_id);
 
-/** Clone the cell for `modifiers`, or find the clone made earlier. */
+const clonesNow = async (client, role) =>
+  clones(await withApp(client, () => client.appInfo()), role);
+
+const cloneRef = (cell) => ({ clone_cell_id: { type: "clone_id", value: cell } });
+
+/** Clone the cell for `modifiers`, or find (and reopen) the clone made earlier. */
 const openCell = (client, role, name, modifiers) =>
   withApp(client, async () => {
     const existing = clones(await client.appInfo(), role).find((c) => c.name === name);
-    if (existing) return existing.clone_id;
+    if (existing) {
+      if (!existing.enabled) await client.enableCloneCell(cloneRef(existing.clone_id));
+      return existing.clone_id;
+    }
     const clone = await client.createCloneCell({ role_name: role, modifiers, name });
     return clone.clone_id;
+  });
+
+/**
+ * Stop running a clone, once the calls already made to it are done. An open one
+ * keeps syncing for good, and a role can only have so many (`clone_limit`).
+ * Its data stays, and `openCell` brings it back.
+ */
+export const closeCell = (client, cell) =>
+  inTurn(client, cell, () => withApp(client, () => client.disableCloneCell(cloneRef(cell))));
+
+/**
+ * Get up from a table: open our seed if a bet is riding on it, so that nobody
+ * has to wait for us, then close the cell when the round is over.
+ */
+export async function leaveSeat(client, cell, round) {
+  const call = caller(client, cell);
+  const giveUp = Date.now() + IDLE_MS; // a dealer that has gone may never finish
+  while (Date.now() < giveUp) {
+    try {
+      const view = await call("get_round", round);
+      if (isOver(view) || view.seats[view.my_seat]?.bet == null) break;
+      if (view.phase === "shuffling") await call("player_advance", round);
+    } catch {
+      /* not gossiped yet; look again */
+    }
+    await sleep(POLL_MS);
+  }
+  await closeCell(client, cell);
+}
+
+/** Close the private lobbies an earlier run left open. */
+export async function closeOldLobbies(client) {
+  for (const role of roles) {
+    for (const c of await clonesNow(client, role)) {
+      if (c.enabled && c.name?.startsWith("lobby:")) await closeCell(client, c.clone_id);
+    }
+  }
+}
+
+/** Leave the tables an earlier run left us sitting at, except the one at `keep`. */
+export async function leaveOldSeats(client, keep = null) {
+  for (const role of roles) {
+    for (const c of await clonesNow(client, role)) {
+      if (!c.enabled || c.clone_id === keep || !c.name?.startsWith("table:")) continue;
+      const call = caller(client, c.clone_id);
+      if ((await call("get_round", 0)).i_am_dealer) continue; // for `runHouse` to deal with
+      await leaveSeat(client, c.clone_id, await currentRound(call));
+    }
+  }
+}
+
+/**
+ * Ask whether the dealer is there. Skips the queue `caller` keeps: this writes
+ * nothing, and with the dealer gone it can take a minute to say so.
+ */
+export const dealerOnline = async (client, cell) =>
+  client.callZome({
+    cell_id: await cellIdOf(client, cell),
+    zome_name: roleOf(cell),
+    fn_name: "dealer_online",
+    payload: null,
   });
 
 /** The lobby to meet in: private for a shared code, public without one. */
@@ -198,6 +275,7 @@ async function tend(table, log) {
   }
   const view = await table.call("get_round", table.round);
   if (isOver(view)) table.round += 1;
+  if (isOver(view) || view.seats.some((s) => s.bet != null)) table.busyAt = Date.now();
 }
 
 /**
@@ -205,8 +283,9 @@ async function tend(table, log) {
  * turns up. With a `code`, open one table there once `size` players are in, or
  * when `startNow()` says so.
  *
- * Unfinished rounds are picked up again after a restart: walking away from them
- * would mean paying every bet on the table.
+ * Tables are picked up again after a restart: walking away from an unfinished
+ * round would mean paying every bet in it. One that nobody bets at for `idleMs`
+ * is closed.
  *
  * One call deals one `game`; run several side by side to offer more.
  *
@@ -223,6 +302,7 @@ export async function runHouse({
   log = () => {},
   cancelled = () => false,
   authorize = async () => {},
+  idleMs = IDLE_MS,
 }) {
   const { role } = GAMES[game];
   const authorizeCell = async (cell) =>
@@ -231,17 +311,37 @@ export async function runHouse({
   await authorizeCell(lobbyCell);
   const lobby = caller(client, lobbyCell);
 
-  const tables = [];
-  for (const c of clones(await withApp(client, () => client.appInfo()), role)) {
-    if (!c.name?.startsWith("table:") || c.enabled === false) continue;
-    await authorizeCell(c.clone_id);
-    const call = caller(client, c.clone_id);
-    if (gameOfView(await call("get_round", 0)) !== game) continue; // another house's table
-    const round = await currentRound(call);
-    const view = await call("get_round", round);
-    if (view.i_am_dealer && view.seats.some((s) => s.bet != null)) {
+  let tables = [];
+  const taken = dealing(client);
+  const deal = async (cell, call, round) => {
+    if (taken.has(cell)) return;
+    taken.set(cell, true);
+    const cellId = id((await cellIdOf(client, cell))[0]);
+    tables.push({ cell, cellId, call, round, busyAt: Date.now() });
+  };
+
+  // Told of a change at one of our tables, look at once; otherwise poll.
+  const nudged = new Set();
+  let wake = () => {};
+  const unsubscribe = client.on("signal", (s) => {
+    const from = s.type === "app" && id(s.value.cell_id[0]);
+    if (!tables.some((t) => t.cellId === from)) return;
+    nudged.add(from);
+    wake();
+  });
+
+  for (const c of await clonesNow(client, role)) {
+    if (!c.enabled || !c.name?.startsWith("table:")) continue;
+    try {
+      await authorizeCell(c.clone_id);
+      const call = caller(client, c.clone_id);
+      const first = await call("get_round", 0);
+      if (!first.i_am_dealer || gameOfView(first) !== game) continue;
+      const round = await currentRound(call);
       log(`resuming ${c.clone_id}`);
-      tables.push({ cell: c.clone_id, call, round });
+      await deal(c.clone_id, call, round);
+    } catch (e) {
+      log(`${c.clone_id}: ${e?.message ?? e}`);
     }
   }
 
@@ -249,6 +349,7 @@ export async function runHouse({
   let postedAt = 0;
   let firstAt = 0;
   let done = false; // a private house opens just one table
+  let lobbyClosed = false;
 
   const meet = async () => {
     const stale = !code && Date.now() - postedAt > (PUBLIC_OFFER_SECS - 60) * 1000;
@@ -272,18 +373,58 @@ export async function runHouse({
     if (!spec) return;
     const cell = await openTable(client, spec);
     await authorizeCell(cell);
-    tables.push({ cell, call: caller(client, cell), round: 0 });
+    await deal(cell, caller(client, cell), 0);
     log(`${cell} opened with ${spec.properties.players.length} player(s)`);
     offer = null;
     done = Boolean(code);
   };
 
-  while (!cancelled()) {
-    // One slow or broken table must not make the house default on the others.
-    await Promise.all([
-      done ? null : meet().catch((e) => log(`lobby: ${e?.message ?? e}`)),
-      ...tables.map((t) => tend(t, log).catch((e) => log(`${t.cell}: ${e?.message ?? e}`))),
-    ]);
-    await sleep(POLL_MS);
+  const closeIdle = async () => {
+    for (const t of tables.filter((t) => Date.now() - t.busyAt > idleMs)) {
+      // Last look: a bet may just have come in.
+      if ((await t.call("get_round", t.round)).seats.some((s) => s.bet != null)) continue;
+      await closeCell(client, t.cell);
+      tables = tables.filter((other) => other !== t);
+      taken.delete(t.cell);
+      log(`${t.cell} closed: nobody is playing`);
+    }
+    // Nobody is left to fetch the table from a private lobby either.
+    if (done && tables.length === 0 && !lobbyClosed) {
+      lobbyClosed = true;
+      await closeCell(client, lobbyCell);
+    }
+  };
+
+  // One slow or broken table must not make the house default on the others.
+  const tendAll = (some) =>
+    Promise.all(some.map((t) => tend(t, log).catch((e) => log(`${t.cell}: ${e?.message ?? e}`))));
+
+  try {
+    let pollAt = 0;
+    while (!cancelled()) {
+      if (Date.now() >= pollAt) {
+        nudged.clear();
+        await Promise.all([
+          done ? null : meet().catch((e) => log(`lobby: ${e?.message ?? e}`)),
+          tendAll(tables),
+        ]);
+        await closeIdle().catch((e) => log(`closing: ${e?.message ?? e}`));
+        pollAt = Date.now() + POLL_MS;
+      } else {
+        const some = tables.filter((t) => nudged.has(t.cellId));
+        nudged.clear();
+        await tendAll(some);
+      }
+      if (nudged.size === 0) {
+        await Promise.race([
+          sleep(Math.max(0, pollAt - Date.now())),
+          new Promise((r) => (wake = r)),
+        ]);
+      }
+      if (nudged.size > 0) await sleep(NUDGE_MS);
+    }
+  } finally {
+    unsubscribe();
+    for (const t of tables) taken.delete(t.cell);
   }
 }

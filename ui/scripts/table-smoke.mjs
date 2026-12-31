@@ -1,7 +1,8 @@
 /*
  * End-to-end check of matchmaking and the house bot against a real conductor:
  * for every game, two players and a house bot meet by game code, clone the same
- * table, and play two rounds. The games run side by side.
+ * table, and play two rounds. The games run side by side. Then the players leave,
+ * and every cell opened along the way has to be closed again.
  *
  *   cd ui && nix develop ../holochain -c npm run smoke [-- baccarat ...]
  */
@@ -10,7 +11,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { AdminWebsocket, AppWebsocket, encodeHashToBase64 } from "@holochain/client";
-import { GAMES, caller, cellIdOf, findTable, gameOfCode, openLobby, openTable, runHouse } from "../src/lib/matchmaking.mjs";
+import {
+  GAMES,
+  caller,
+  cellIdOf,
+  dealerOnline,
+  findTable,
+  gameOfCode,
+  leaveSeat,
+  openLobby,
+  openTable,
+  runHouse,
+} from "../src/lib/matchmaking.mjs";
 
 const games = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(GAMES);
 const happ = resolve(import.meta.dirname, "../../holochain/workdir/blackjack.happ");
@@ -58,6 +70,21 @@ async function agent(admin, port, id) {
   return client;
 }
 
+async function until(what, check) {
+  const giveUp = Date.now() + 60_000;
+  while (!(await check())) {
+    if (Date.now() > giveUp) throw new Error(`gave up waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+/** Clones still running. */
+const openClones = async (client, prefix) =>
+  Object.values((await client.appInfo()).cell_info)
+    .flat()
+    .map((c) => c.value)
+    .filter((c) => c.clone_id && c.enabled && c.name.startsWith(prefix));
+
 try {
   const admin = await AdminWebsocket.connect({
     url: new URL(`ws://127.0.0.1:${adminPort}`),
@@ -78,7 +105,14 @@ try {
     };
     const lobby = await open(await openLobby(client, code, game));
     const spec = await findTable({ call: lobby, me, code, game });
-    const call = await open(await openTable(client, spec));
+    const cell = await openTable(client, spec);
+    const call = await open(cell);
+    const [dna] = await cellIdOf(client, cell);
+    let nudges = 0;
+    client.on("signal", (s) => {
+      if (s.type === "app" && String(s.value.cell_id[0]) === String(dna)) nudges += 1;
+    });
+    if (!(await dealerOnline(client, cell))) throw new Error(`${name}: the dealer is not there`);
     for (let round = 0; round < 2; round++) {
       let bet = false;
       for (;;) {
@@ -109,6 +143,11 @@ try {
     if (rounds.length !== 2 || !rounds.every((r) => r.settled && r.outcome)) {
       throw new Error(`${name}: history is wrong`);
     }
+    if (nudges === 0) throw new Error(`${name}: never told of a change`);
+    if (who === "bob") {
+      await until(`${name}: the idle table to close`, async () => !(await dealerOnline(client, cell)));
+    }
+    await leaveSeat(client, cell, 1);
     return spec.network_seed;
   }
 
@@ -117,11 +156,18 @@ try {
       const code = `${GAMES[game].code}SMOKETEST234`;
       if (gameOfCode(code) !== game) throw new Error(`${code} does not say ${game}`);
       const log = (l) => console.log(`  ${game} house:`, l);
-      runHouse({ client: house, game, code, size: 2, authorize, log }).catch(fail);
+      runHouse({ client: house, game, code, size: 2, authorize, log, idleMs: 15_000 }).catch(fail);
       const [a, b] = await Promise.all([play(game, code, "alice"), play(game, code, "bob")]);
       if (a !== b) throw new Error("the players sat at different tables");
     }),
   );
+  for (const [client, prefix] of [[house, ""], [players.alice, "table:"], [players.bob, "table:"]]) {
+    await until("every cell to close", async () => (await openClones(client, prefix)).length === 0);
+  }
+  // Coming back with the same code finds the same lobby, running again.
+  const code = `${GAMES[games[0]].code}SMOKETEST234`;
+  const again = caller(house, await openLobby(house, code, games[0]));
+  if ((await again("open_offers", 600)).length !== 0) throw new Error("the offer is still open");
   console.log(`OK — two players settled two rounds of ${games.join(", ")}`);
   stop(0);
 } catch (e) {

@@ -63,7 +63,14 @@ after that. In Blackjack everyone plays their hand at the same time against one 
 player who is silent for a minute stands automatically. The dealer's window must
 stay open: a dealer that goes quiet pays every bet.
 
-The zome emits no signals yet, so windows poll on a 1.5 s timer.
+Windows are nudged by a signal when anything changes at their table, and poll on a
+1.5 s timer in case one is lost. If the dealer misses two checks in a row, about
+10 s, the table says so.
+
+Every table and private lobby is a clone cell that keeps syncing while enabled, and
+a role can have 1000. So cells are disabled when done with: a player's on leaving
+(once any live bet is over), and the house's after 10 minutes without a bet
+(`idleMs`). Leftovers from an earlier run are tidied away on start.
 
 Across machines you also need a bootstrap + relay server both can reach: pass
 `hc-spin --bootstrap-url <url> --relay-url <url>`, or use a Kangaroo build.
@@ -72,7 +79,7 @@ Credits and the History tab are **per table**: each match starts a fresh stack (
 real cross-table balance is the casino ledger, not built yet).
 
 `npm run smoke` plays two rounds of each game with two players and the real house bot
-against a throwaway conductor (run it inside the `holochain/` nix shell). Name games to play only those: `npm run smoke -- baccarat`.
+against a throwaway conductor, and checks that every table is closed afterwards (run it inside the `holochain/` nix shell). Name games to play only those: `npm run smoke -- baccarat`.
 
 Headless dealer (CI / the Electron main process in Phase E):
 

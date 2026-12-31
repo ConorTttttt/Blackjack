@@ -2,6 +2,8 @@
 
 use blackjack_core::deck::{hand_value, settle_round};
 use blackjack_core::PlayerAction::{Hit, Stand};
+use std::time::Duration;
+
 use holochain::prelude::*;
 use table_integrity::{Offer, TableProps};
 
@@ -99,4 +101,31 @@ async fn the_table_plays_on_without_someone_who_sits_out() {
     let v = t.view(2).await;
     assert!(v.seats[0].delta.is_some());
     assert_eq!((v.seats[1].bet, v.seats[1].delta), (None, None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_table_is_nudged_and_notices_when_the_dealer_goes() {
+    let t = Table::seated(HONEST_DNA, 1, 600).await;
+    // A cell can only be reached once it has been used, as it is by polling.
+    t.view(1).await;
+    assert!(t.call::<_, bool>(1, "dealer_online", ()).await.unwrap());
+    assert!(t.call::<_, bool>(DEALER, "dealer_online", ()).await.unwrap());
+
+    let mut signals = t.conductors[1].subscribe_to_app_signals("blackjack".into());
+    t.drive_dealer().await;
+    let heard = tokio::time::timeout(Duration::from_secs(20), signals.recv()).await;
+    let Signal::App { cell_id, signal, .. } = heard.expect("no nudge").unwrap() else {
+        panic!("not an app signal");
+    };
+    assert_eq!(cell_id, *t.cells[1].cell_id());
+    #[derive(serde::Deserialize, Debug)]
+    struct Nudge {
+        r#type: String,
+    }
+    assert_eq!(signal.into_inner().decode::<Nudge>().unwrap().r#type, "changed");
+
+    // Not `shutdown`: within one process, a stopped conductor goes on answering.
+    let gone = t.conductors[DEALER].disable_app("blackjack".into(), DisabledAppReason::User);
+    gone.await.unwrap();
+    assert!(!t.call::<_, bool>(1, "dealer_online", ()).await.unwrap());
 }
