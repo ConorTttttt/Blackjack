@@ -196,9 +196,14 @@ impl Shuffle {
         }
     }
 
+    /// The shuffled deck, once the proof is known to hold.
+    pub fn deck(&self) -> Result<Deck, DeckError> {
+        Deck::from_bytes(&self.deck)
+    }
+
     /// The shuffled deck, if it really is `old` in another order.
     pub fn verify(&self, key: &JointKey, old: &Deck, context: &[u8]) -> Result<Deck, DeckError> {
-        let new = Deck::from_bytes(&self.deck)?;
+        let new = self.deck()?;
         let p = Proof::from_bytes(&self.proof).ok_or(DeckError::Malformed)?;
         let (h, hs) = generators();
         let statement = statement(context, key, old, &new, &p.c);

@@ -310,20 +310,38 @@ impl Hand {
         Some(out)
     }
 
-    /// What each seat takes out if `quitter` leaves the cards unreadable. The
-    /// others still in take back what they paid and share the rest.
-    pub fn abandoned(&self, quitter: usize) -> Vec<u32> {
+    /// What each seat gains or loses if `quitters` leave the cards unreadable.
+    ///
+    /// They lose what they paid, and up to the whole pot again out of what they
+    /// had left, so that nobody walks out to spoil a hand they are losing. The
+    /// others still in take back what they paid and share the rest. If nobody
+    /// is, every bet is returned.
+    pub fn abandoned(&self, quitters: &[usize]) -> Vec<i64> {
         let mut out = vec![0; self.seats.len()];
         let stayed: Vec<usize> = self
             .round_from(self.button)
-            .filter(|i| *i != quitter && !self.seats[*i].folded)
+            .filter(|i| !quitters.contains(i) && !self.seats[*i].folded)
             .collect();
-        for i in &stayed {
-            out[*i] = self.seats[*i].paid;
+        if stayed.is_empty() {
+            return out;
         }
-        let rest = self.pot() - out.iter().sum::<u32>();
-        split(rest, &stayed, &mut out);
+        let mut lost = 0;
+        for (i, s) in self.seats.iter().enumerate().filter(|(i, _)| !stayed.contains(i)) {
+            let fine = if quitters.contains(&i) { s.stack.min(self.pot()) } else { 0 };
+            out[i] = -i64::from(s.paid + fine);
+            lost += s.paid + fine;
+        }
+        let mut won = vec![0; self.seats.len()];
+        split(lost, &stayed, &mut won);
+        for i in stayed {
+            out[i] = i64::from(won[i]);
+        }
         out
+    }
+
+    /// Turn what each seat takes out into what it gained or lost.
+    pub fn net(&self, taken: &[u32]) -> Vec<i64> {
+        self.seats.iter().zip(taken).map(|(s, t)| i64::from(*t) - i64::from(s.paid)).collect()
     }
 }
 

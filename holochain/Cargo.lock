@@ -2506,6 +2506,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "holdem"
+version = "0.1.0"
+dependencies = [
+ "hdk",
+ "holdem-core",
+ "holdem_integrity",
+ "holochain_serialized_bytes",
+ "serde",
+]
+
+[[package]]
 name = "holdem-core"
 version = "0.1.0"
 dependencies = [
@@ -2515,6 +2526,39 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "holdem_cheat"
+version = "0.1.0"
+dependencies = [
+ "hdk",
+ "holdem-core",
+ "holdem_integrity",
+ "holochain_serialized_bytes",
+ "serde",
+]
+
+[[package]]
+name = "holdem_integrity"
+version = "0.1.0"
+dependencies = [
+ "hdi",
+ "holdem-core",
+ "holochain_serialized_bytes",
+ "serde",
+]
+
+[[package]]
+name = "holdem_tests"
+version = "0.1.0"
+dependencies = [
+ "holdem-core",
+ "holdem_integrity",
+ "holochain",
+ "serde",
+ "serde_yaml",
+ "tokio",
 ]
 
 [[package]]

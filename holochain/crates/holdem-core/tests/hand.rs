@@ -115,10 +115,16 @@ fn a_short_blind_cannot_be_overcalled() {
 fn walking_out_never_pays() {
     let mut h = hand(&[1000; 3]);
     play(&mut h, &[(0, RaiseTo(100)), (1, Call), (2, Fold)]);
-    assert_eq!(h.abandoned(1), [210, 0, 0], "heads up, the other takes it all");
+    // The 100 they paid, and 210 more: the whole pot again.
+    assert_eq!(h.abandoned(&[1]), [320, -310, -10]);
     let mut h = hand(&[1000; 3]);
     play(&mut h, &[(0, RaiseTo(100)), (1, Call), (2, Call)]);
-    assert_eq!(h.abandoned(1), [150, 0, 150]);
+    assert_eq!(h.abandoned(&[1]), [200, -400, 200]);
+    assert_eq!(h.abandoned(&[0, 1]), [-400, -400, 800]);
+    assert_eq!(h.abandoned(&[0, 1, 2]), [0, 0, 0], "nobody is left to pay");
+    let mut h = hand(&[1000, 150, 1000]);
+    play(&mut h, &[(0, RaiseTo(100)), (1, Call), (2, Call)]);
+    assert_eq!(h.abandoned(&[1]), [75, -150, 75], "no more than they have");
 }
 
 #[test]
@@ -181,11 +187,11 @@ fn no_hand_gets_stuck_or_loses_a_chip() {
                 }
                 Next::Deal(_) => {
                     for quitter in 0..n {
-                        let out = h.abandoned(quitter);
-                        assert_eq!((out.iter().sum::<u32>(), out[quitter]), (h.pot(), 0));
-                        for i in h.live().filter(|i| *i != quitter) {
-                            assert!(out[i] >= h.seats[i].paid);
-                        }
+                        let out = h.abandoned(&[quitter]);
+                        assert_eq!(out.iter().sum::<i64>(), 0);
+                        assert!(out[quitter] <= -i64::from(h.seats[quitter].paid));
+                        assert!(out[quitter] >= -i64::from(stacks[quitter]));
+                        assert!(h.live().all(|i| i == quitter || out[i] >= 0));
                     }
                     h.dealt().unwrap()
                 }

@@ -12,6 +12,10 @@ members = [
   "tests/coup",
   "tests/coup/cheat_zome",
   "crates/holdem-core",
+  "dnas/holdem/zomes/integrity/holdem_integrity",
+  "dnas/holdem/zomes/coordinator/holdem",
+  "tests/holdem",
+  "tests/holdem/cheat_zome",
 ]
 
 [workspace.package]
@@ -28,6 +32,8 @@ sha2 = "0.10"
 blackjack-core = { path = "crates/blackjack-core" }
 table_integrity = { path = "dnas/table/zomes/integrity/table_integrity" }
 coup-core = { path = "crates/coup-core" }
+holdem-core = { path = "crates/holdem-core" }
+holdem_integrity = { path = "dnas/holdem/zomes/integrity/holdem_integrity" }
 coup_integrity = { path = "dnas/coup/zomes/integrity/coup_integrity" }
 
 # Small wasm: the scaffolder's setting for 0.6.x zomes.
