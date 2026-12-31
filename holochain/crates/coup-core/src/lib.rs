@@ -1,13 +1,17 @@
-//! Dragon Tiger, Baccarat (punto banco), Andar Bahar and Roulette.
+//! Dragon Tiger, Baccarat (punto banco), Andar Bahar, Roulette, Sic Bo and
+//! Three Card Poker.
 //!
 //! All are the same game underneath: put chips on what you think will happen,
 //! then the cards decide. Nobody chooses anything after the bet, so a whole
 //! round (a *coup*) is a pure function of the order the cards come out in.
+//! The exception is poker, where each player may fold first; see [`poker`].
 //!
 //! The deck, its commitment and the joint shuffle are `blackjack-core`'s.
 
 use blackjack_core::{deck::RANK_COUNT, Card};
 use serde::{Deserialize, Serialize};
+
+pub mod poker;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -16,10 +20,12 @@ pub enum Game {
     Baccarat,
     AndarBahar,
     Roulette,
+    SicBo,
+    ThreeCardPoker,
 }
 
-/// What a stake is on. The ones without numbers, and `Straight`, are also what a
-/// coup can come to.
+/// What a stake is on. Some are also what a coup can come to: see
+/// [`Game::winners`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
@@ -45,19 +51,54 @@ pub enum Side {
     Dozen(u8),
     /// By the number at its foot: 1, 2 or 3.
     Column(u8),
+    /// Sic Bo: three dice adding up to 4 to 10, or 11 to 17, but not a triple.
+    Small,
+    Big,
+    /// The dice add up to this, 4 to 17.
+    Total(u8),
+    /// At least one die shows this; pays more for two or three.
+    Single(u8),
+    /// At least two dice show this.
+    Double(u8),
+    /// All three dice show this.
+    Triple(u8),
+    AnyTriple,
+    /// Both of these numbers show, the lower first.
+    Combo(u8, u8),
+    /// Not a spot, but what the dice came to.
+    Roll([u8; 3]),
+    /// Three Card Poker: your hand against the dealer's.
+    Ante,
+    /// Your own hand, whatever the dealer holds.
+    PairPlus,
 }
 
 /// Pockets on a single-zero wheel.
 pub const POCKETS: u8 = 37;
 
 impl Game {
-    /// Everything one coup can come to.
+    /// Cards each player gets of their own, dealt before any others.
+    pub fn own_cards(self) -> usize {
+        if self == Game::ThreeCardPoker {
+            3
+        } else {
+            0
+        }
+    }
+
+    /// Everything one coup can come to. Empty for poker, where each player comes
+    /// to something else.
     pub fn winners(self) -> Vec<Side> {
         match self {
             Game::DragonTiger => vec![Side::Dragon, Side::Tiger, Side::Tie],
             Game::Baccarat => vec![Side::Player, Side::Banker, Side::Tie],
             Game::AndarBahar => vec![Side::Andar, Side::Bahar],
             Game::Roulette => (0..POCKETS).map(Side::Straight).collect(),
+            Game::SicBo => (1..=6)
+                .flat_map(|a| (a..=6).flat_map(move |b| (b..=6).map(move |c| [a, b, c])))
+                .map(Side::Roll)
+                .collect(),
+            Game::ThreeCardPoker => Vec::new(),
         }
     }
 
@@ -68,6 +109,14 @@ impl Game {
                 Game::Roulette,
                 Side::Red | Side::Black | Side::Even | Side::Odd | Side::Low | Side::High,
             ) => true,
+            (Game::SicBo, Side::Small | Side::Big | Side::AnyTriple) => true,
+            (Game::SicBo, Side::Total(n)) => (4..=17).contains(&n),
+            (Game::SicBo, Side::Single(n) | Side::Double(n) | Side::Triple(n)) => {
+                (1..=6).contains(&n)
+            }
+            (Game::SicBo, Side::Combo(a, b)) => 1 <= a && a < b && b <= 6,
+            (Game::SicBo, _) => false,
+            (Game::ThreeCardPoker, _) => matches!(side, Side::Ante | Side::PairPlus),
             _ => self.winners().contains(&side),
         }
     }
@@ -95,21 +144,45 @@ pub enum Coup {
     Hands(Hands),
     /// Where the ball came to rest.
     Pocket(u8),
+    Dice([u8; 3]),
+    Showdown(Showdown),
+}
+
+/// The dealer's hand at poker. The players' were shown before.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Showdown {
+    pub cards: [Card; 3],
+    pub hand: poker::Category,
+    pub qualifies: bool,
 }
 
 impl Coup {
-    pub fn winner(&self) -> Side {
+    /// What everyone's stakes are settled against; at poker, nothing in common.
+    pub fn winner(&self) -> Option<Side> {
         match self {
-            Coup::Hands(h) => h.winner,
-            Coup::Pocket(n) => Side::Straight(*n),
+            Coup::Hands(h) => Some(h.winner),
+            Coup::Pocket(n) => Some(Side::Straight(*n)),
+            Coup::Dice(d) => Some(Side::Roll(*d)),
+            Coup::Showdown(_) => None,
         }
     }
 }
 
-/// Play out a coup. `draw` is the whole deck in the order it is dealt.
+/// Play out a coup. `draw` is the deck in the order it is dealt, without the
+/// players' [own cards](Game::own_cards).
 pub fn deal(game: Game, draw: &[Card]) -> Coup {
     let (joker, first, second) = match game {
         Game::Roulette => return Coup::Pocket(pocket(draw)),
+        Game::SicBo => return Coup::Dice(dice(draw)),
+        Game::ThreeCardPoker => {
+            let cards = [draw[0], draw[1], draw[2]];
+            let value = poker::value(&cards);
+            return Coup::Showdown(Showdown {
+                cards,
+                hand: value.0,
+                qualifies: poker::qualifies(value),
+            });
+        }
         Game::DragonTiger => (None, vec![draw[0]], vec![draw[1]]),
         Game::Baccarat => {
             let (player, banker) = baccarat_hands(draw);
@@ -124,7 +197,7 @@ pub fn deal(game: Game, draw: &[Card]) -> Coup {
         // Ace low, king high; suits do not count.
         Game::DragonTiger => hand[0].rank + 1,
         Game::Baccarat => baccarat_total(hand),
-        Game::AndarBahar | Game::Roulette => hand.len() as u8,
+        _ => hand.len() as u8,
     };
     let (first_total, second_total) = (total(&first), total(&second));
     let outcomes = game.winners();
@@ -162,10 +235,24 @@ fn andar_bahar_piles(draw: &[Card]) -> (Vec<Card>, Vec<Card>) {
 /// for the 37 pockets; the first of those to come out is where the ball lands.
 /// Every order of the deck is as likely as any other, so every pocket is too.
 fn pocket(draw: &[Card]) -> u8 {
+    first_of(draw, 0..POCKETS)
+}
+
+/// Throw three dice with a deck. The first six cards, in the canonical order,
+/// stand for the faces of one die, the next six for another, and six more for the
+/// third; whichever of its six comes out first is what a die shows. The order
+/// within one six says nothing about the order within another, so the dice are as
+/// independent as real ones.
+fn dice(draw: &[Card]) -> [u8; 3] {
+    [0, 6, 12].map(|start| first_of(draw, start..start + 6) - start + 1)
+}
+
+/// The first card to come out of those in `wanted`, by canonical number.
+fn first_of(draw: &[Card], wanted: std::ops::Range<u8>) -> u8 {
     draw.iter()
         .map(|c| c.suit * RANK_COUNT + c.rank)
-        .find(|n| *n < POCKETS)
-        .expect("a whole deck holds every pocket")
+        .find(|n| wanted.contains(n))
+        .expect("a whole deck holds every card")
 }
 
 const REDS: [u8; 18] = [
@@ -174,8 +261,10 @@ const REDS: [u8; 18] = [
 
 /// Whether a stake on `side` wins when the coup comes to `winner`.
 pub fn covers(side: Side, winner: Side) -> bool {
-    let Side::Straight(n) = winner else {
-        return side == winner;
+    let n = match winner {
+        Side::Straight(n) => n,
+        Side::Roll(dice) => return dice_cover(side, dice),
+        _ => return side == winner,
     };
     // Zero belongs to nobody but those who named it.
     side == winner
@@ -191,6 +280,23 @@ pub fn covers(side: Side, winner: Side) -> bool {
                 Side::Column(c) => (n - 1) % 3 + 1 == c,
                 _ => false,
             }
+}
+
+fn dice_cover(side: Side, dice: [u8; 3]) -> bool {
+    let sum: u8 = dice.iter().sum();
+    let showing = |n| dice.iter().filter(|d| **d == n).count();
+    let triple = showing(dice[0]) == 3;
+    match side {
+        Side::Small => !triple && sum <= 10,
+        Side::Big => !triple && sum >= 11,
+        Side::Total(n) => sum == n,
+        Side::Single(n) => showing(n) >= 1,
+        Side::Double(n) => showing(n) >= 2,
+        Side::Triple(n) => showing(n) == 3,
+        Side::AnyTriple => triple,
+        Side::Combo(a, b) => showing(a) >= 1 && showing(b) >= 1,
+        _ => false,
+    }
 }
 
 /// Aces count 1, tens and faces 0.
@@ -266,6 +372,9 @@ pub fn check_stakes(game: Game, stakes: &[Stake]) -> Result<(), &'static str> {
             return Err("each spot may be backed only once");
         }
     }
+    if game == Game::ThreeCardPoker && stakes.iter().all(|s| s.on != Side::Ante) {
+        return Err("a hand needs an ante");
+    }
     let total: u64 = stakes.iter().map(|s| u64::from(s.amount)).sum();
     if stakes.iter().any(|s| s.amount == 0) || total > u64::from(MAX_BET) {
         return Err("bet is out of range");
@@ -273,7 +382,14 @@ pub fn check_stakes(game: Game, stakes: &[Stake]) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Everything a player has at risk.
+/// The most a player could be asked for: at poker, playing on costs the ante
+/// again.
+pub fn needed(game: Game, stakes: &[Stake]) -> i64 {
+    let play = stakes.iter().filter(|s| game == Game::ThreeCardPoker && s.on == Side::Ante);
+    i64::from(total(stakes)) + play.map(|s| i64::from(s.amount)).sum::<i64>()
+}
+
+/// Everything a player has put down.
 pub fn total(stakes: &[Stake]) -> u32 {
     stakes.iter().fold(0, |sum, s| sum.saturating_add(s.amount))
 }
@@ -287,6 +403,8 @@ pub enum Outcome {
     Push,
     /// Dragon Tiger: a tie takes half of a bet on either hand.
     HalfLost,
+    /// Poker: the player gave up the hand, or did not say in time.
+    Fold,
     /// The dealer stopped playing; the player gets the most they could have won.
     DealerForfeit,
     /// The player never opened their seed; everything they staked is lost.
@@ -301,7 +419,7 @@ pub struct BetResult {
 }
 
 /// What a winning stake pays, on top of itself. Chips are whole, and fractions
-/// go to the house.
+/// go to the house. (A `Single` pays this for each die that shows it.)
 pub fn winnings(side: Side, bet: u32) -> i64 {
     let bet = i64::from(bet);
     match side {
@@ -312,6 +430,20 @@ pub fn winnings(side: Side, bet: u32) -> i64 {
         Side::Andar => bet * 90 / 100,
         Side::Straight(_) => bet * 35,
         Side::Dozen(_) | Side::Column(_) => bet * 2,
+        Side::Total(n) => {
+            bet * match n {
+                4 | 17 => 60,
+                5 | 16 => 30,
+                6 | 15 => 17,
+                7 | 14 => 12,
+                8 | 13 => 8,
+                _ => 6,
+            }
+        }
+        Side::Double(_) => bet * 10,
+        Side::Triple(_) => bet * 180,
+        Side::AnyTriple => bet * 30,
+        Side::Combo(..) => bet * 5,
         _ => bet,
     }
 }
@@ -319,7 +451,11 @@ pub fn winnings(side: Side, bet: u32) -> i64 {
 fn settle_stake(game: Game, winner: Side, stake: Stake) -> BetResult {
     let at_risk = i64::from(stake.amount);
     let (outcome, delta) = if covers(stake.on, winner) {
-        (Outcome::Win, winnings(stake.on, stake.amount))
+        let times = match (stake.on, winner) {
+            (Side::Single(n), Side::Roll(dice)) => dice.iter().filter(|d| **d == n).count(),
+            _ => 1,
+        };
+        (Outcome::Win, winnings(stake.on, stake.amount) * times as i64)
     } else {
         match (game, winner) {
             (Game::DragonTiger, Side::Tie) => (Outcome::HalfLost, -(at_risk + 1) / 2),
@@ -330,7 +466,8 @@ fn settle_stake(game: Game, winner: Side, stake: Stake) -> BetResult {
     BetResult { outcome, delta }
 }
 
-/// What a player's stakes come to together, given what the coup came to.
+/// What a player's stakes come to together, given what the coup came to. Not for
+/// poker, which has [its own](poker::showdown).
 pub fn settle(game: Game, winner: Side, stakes: &[Stake]) -> BetResult {
     let results: Vec<_> = stakes.iter().map(|s| settle_stake(game, winner, *s)).collect();
     let delta = results.iter().map(|r| r.delta).sum::<i64>();
@@ -348,6 +485,9 @@ pub fn settle(game: Game, winner: Side, stakes: &[Stake]) -> BetResult {
 /// What the dealer owes for abandoning a round. It alone can work out the result
 /// early, so this is the most the stakes could have won: quitting never pays.
 pub fn dealer_defaults(game: Game, stakes: &[Stake]) -> BetResult {
+    if game == Game::ThreeCardPoker {
+        return poker::dealer_defaults(stakes, None);
+    }
     let best = game
         .winners()
         .into_iter()

@@ -9,7 +9,8 @@
  *   HC_ADMIN_URL=ws://127.0.0.1:PORT  node ui/scripts/dealer-bot.mjs
  *
  * Optional: HC_APP_ID (default "blackjack"); HC_GAMES, a comma-separated subset
- * of "blackjack,dragon_tiger,baccarat,andar_bahar,roulette" (default: all).
+ * of "blackjack,dragon_tiger,baccarat,andar_bahar,roulette,
+ * sic_bo,three_card_poker" (default: all).
  */
 
 import { AdminWebsocket, AppWebsocket } from "@holochain/client";

@@ -18,7 +18,7 @@ async fn check_settled(t: &Table, game: Game, bets: &[Vec<Stake>]) {
     for (i, stakes) in bets.iter().enumerate() {
         let seen = t.view(i + 1).await;
         assert_eq!((&seen.coup, &seen.seats), (&house.coup, &house.seats));
-        let expect = settle(game, coup.winner(), stakes);
+        let expect = settle(game, coup.winner().unwrap(), stakes);
         let seat = &house.seats[i];
         assert_eq!((seat.bet, &seat.stakes), (Some(total(stakes)), stakes));
         assert_eq!((seat.outcome, seat.delta), (Some(expect.outcome), Some(expect.delta)));
@@ -134,6 +134,28 @@ async fn a_spin_of_roulette_with_chips_all_over_the_table() {
     t.drive_dealer().await;
     assert!(matches!(t.view(1).await.coup, Some(Coup::Pocket(0..=36))));
     check_settled(&t, Game::Roulette, &bets).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_throw_of_sic_bo() {
+    let t = Table::seated(HONEST_DNA, Game::SicBo, 2, 600).await;
+    let bets = [
+        vec![on(Side::Small), on(Side::Single(4)), on(Side::Combo(2, 5))],
+        vec![on(Side::Big), on(Side::Total(10)), on(Side::AnyTriple)],
+    ];
+    t.drive_dealer().await;
+    for (i, stakes) in bets.iter().enumerate() {
+        t.stake(i + 1, stakes.clone()).await;
+    }
+    t.drive_dealer().await;
+    t.open_seed(1).await;
+    t.open_seed(2).await;
+    t.drive_dealer().await;
+    let Some(Coup::Dice(dice)) = t.view(1).await.coup else {
+        panic!("no dice");
+    };
+    assert!(dice.iter().all(|d| (1..=6).contains(d)));
+    check_settled(&t, Game::SicBo, &bets).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

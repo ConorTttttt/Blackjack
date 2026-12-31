@@ -8,8 +8,8 @@
 export const MAX_PLAYERS = 5;
 
 /**
- * The games on offer. Blackjack has a DNA (role) to itself; the games with
- * nothing to decide after the bet share `coup`, whose offers and tables name the
+ * The games on offer. Blackjack has a DNA (role) to itself; the others
+ * share `coup`, whose offers and tables name the
  * game. A role's coordinator zome has the same name as the role.
  *
  * `code` is the letter that marks a private game's code, so that a friend needs
@@ -21,6 +21,8 @@ export const GAMES = {
   baccarat: { name: "Baccarat", role: "coup", code: "B" },
   andar_bahar: { name: "Andar Bahar", role: "coup", code: "A" },
   roulette: { name: "Roulette", role: "coup", code: "R" },
+  sic_bo: { name: "Sic Bo", role: "coup", code: "S" },
+  three_card_poker: { name: "Three Card Poker", role: "coup", code: "T" },
 };
 export const CODE_LENGTH = 12;
 

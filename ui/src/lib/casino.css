@@ -90,6 +90,14 @@
   --felt: #17616b;
   --felt-deep: #0a3138;
 }
+[data-felt="sic_bo"] {
+  --felt: #84451a;
+  --felt-deep: #44200a;
+}
+[data-felt="three_card_poker"] {
+  --felt: #3d4192;
+  --felt-deep: #1b1d4c;
+}
 
 h1,
 h2,
@@ -121,6 +129,15 @@ dialog h3 {
     flex-wrap: wrap;
     gap: 0.5rem;
     padding: 0.6rem 0.8rem;
+  }
+  /* a long name takes two lines rather than a row of its own */
+  .app-header .left {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .app-header .left strong {
+    line-height: 1.05;
+    white-space: normal;
   }
   .app-header .right {
     margin-left: auto;

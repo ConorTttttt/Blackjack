@@ -359,6 +359,11 @@ export class Table {
     await this.act("player_move", { round: this.round, step: seat.step, action });
   }
 
+  /** Poker: play the hand, staking the ante again, or fold it. */
+  async decide(play: boolean) {
+    await this.act("decide", { round: this.round, play });
+  }
+
   /** The dealer ran out of time: every bet on the table is paid. */
   async claimDefault() {
     await this.act("claim_default", this.round);

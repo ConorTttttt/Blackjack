@@ -1,19 +1,19 @@
 <script lang="ts">
   /* Roulette: pick a chip, put it on as many spots as you like, then spin. */
-  import Chip from "./Chip.svelte";
+  import ChipRail from "./ChipRail.svelte";
   import CoupShell from "./CoupShell.svelte";
   import FeltText from "./FeltText.svelte";
+  import SpotChips from "./SpotChips.svelte";
   import Wheel from "./Wheel.svelte";
   import type { Table } from "../lib/client.svelte";
+  import { onSpot, Purse } from "../lib/purse.svelte";
   import {
     covers,
     pocketColor,
-    sameSide,
     sideText,
     winnerText,
     winnings,
     type Side,
-    type Stake,
   } from "../lib/types";
 
   let { table }: { table: Table } = $props();
@@ -78,25 +78,9 @@
 
   // ---- the bet
 
-  const chips = [1, 5, 10, 25, 100];
-  let chip = $state(10);
-  /** every chip put down, in order, so that the last can be taken back */
-  let placed = $state<Stake[]>([]);
-  const sum = (stakes: Stake[]) => stakes.reduce((n, s) => n + s.amount, 0);
-  const onSpot = (stakes: Stake[], on: Side) => sum(stakes.filter((s) => sameSide(s.on, on)));
-
-  /** One stake per spot. */
-  let stakes = $derived(
-    spots
-      .map(({ on }) => ({ on, amount: onSpot(placed, on) }))
-      .filter((s) => s.amount > 0),
-  );
-  let mine = $derived(me?.stakes.length ? me.stakes : betting ? stakes : []);
+  const purse = new Purse();
+  let mine = $derived(me?.stakes.length ? me.stakes : betting ? purse.stakes : []);
   let others = $derived((v?.seats ?? []).filter((_, i) => i !== v?.my_seat).flatMap((s) => s.stakes));
-
-  /** The colour of the biggest chip that fits in an amount. */
-  const colour = (amount: number) => [100, 50, 25, 10, 5, 1].find((c) => c <= amount) ?? 1;
-  const short = (n: number) => (n < 1000 ? String(n) : `${Math.floor(n / 100) / 10}k`);
 </script>
 
 <CoupShell
@@ -125,13 +109,10 @@
           disabled={!betting}
           title="{sideText(s.on)}, pays {winnings(s.on, 1)} to 1"
           aria-label="{sideText(s.on)}, pays {winnings(s.on, 1)} to 1{own ? `, you have ${own} on it` : ''}{rest ? `, others have ${rest}` : ''}"
-          onclick={() => placed.push({ on: s.on, amount: chip })}
+          onclick={() => purse.put(s.on)}
         >
           <span class="label">{s.label}</span>
-          {#if rest}<span class="rest">{short(rest)}</span>{/if}
-          {#if own}
-            <span class="own"><Chip value={colour(own)} text={short(own)} size="1.9rem" /></span>
-          {/if}
+          <SpotChips {own} {rest} />
         </button>
       {/each}
     </div>
@@ -142,36 +123,7 @@
   {/snippet}
 
   {#snippet bets({ busy, closes, place })}
-    <div class="rail">
-      <div class="tray" role="group" aria-label="Chip to place">
-        {#each chips as c (c)}
-          <button
-            class="pick"
-            type="button"
-            aria-label="Chip of {c}"
-            aria-pressed={chip === c}
-            onclick={() => (chip = c)}
-          >
-            <Chip value={c} size="3rem" />
-          </button>
-        {/each}
-      </div>
-      <button class="ghost" type="button" disabled={!placed.length} onclick={() => placed.pop()}>
-        Undo
-      </button>
-      <button class="ghost" type="button" disabled={!placed.length} onclick={() => (placed = [])}>
-        Clear
-      </button>
-      <button
-        class="play go"
-        type="button"
-        disabled={busy || !stakes.length}
-        onclick={() => place(stakes)}
-      >
-        {stakes.length ? `Bet ${sum(stakes)}` : "Click the table to bet"}
-      </button>
-      {#if closes}<span class="note">betting closes in {closes}</span>{/if}
-    </div>
+    <ChipRail {purse} {busy} {closes} {place} />
   {/snippet}
 </CoupShell>
 
@@ -232,65 +184,10 @@
       0 0 0 3px var(--ink),
       0 0 16px var(--ink);
   }
-  .own {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    pointer-events: none;
-  }
   /* beside the words, where there are any */
-  .cell:not(.number) .own {
-    justify-items: end;
-    padding-right: 0.35rem;
-  }
-  /* what the others have here, tucked in the corner */
-  .rest {
-    position: absolute;
-    top: 1px;
-    right: 1px;
-    z-index: 1;
-    padding: 0 0.25rem;
-    border-radius: var(--radius-pill);
-    background: #fbf4e2;
-    color: #211503;
-    font-size: 0.62rem;
-    line-height: 1.4;
-  }
-  .rail {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: center;
-    gap: 0.6rem 1rem;
-  }
-  .tray {
-    display: flex;
-    gap: 0.5rem;
-    padding: 0.45rem 0.7rem;
-    border-radius: var(--radius-pill);
-    background: linear-gradient(#2c150d, #47271a);
-    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.5);
-  }
-  .pick {
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    background: none;
-    line-height: 0;
-    transition: transform var(--t-fast);
-  }
-  .pick[aria-pressed="true"] {
-    transform: translateY(-4px);
-    box-shadow: 0 0 0 3px #ecd08a;
-  }
-  .go {
-    padding: 0.7rem 1.4rem;
-    font-size: 1.05rem;
-  }
-  .note {
-    color: var(--text-dim);
-    font-size: 0.9rem;
+  .cell:not(.number) {
+    --chip-at: center end;
+    --chip-pad: 0 0.35rem 0 0;
   }
   @media (max-width: 760px) {
     .layout {
@@ -301,16 +198,9 @@
     .cell {
       grid-area: var(--tall);
     }
-    .cell:not(.number) .own {
-      place-items: end center;
-      padding: 0 0 0.2rem;
-    }
-    .rail {
-      gap: 0.5rem;
-    }
-    .go {
-      padding: 0.7rem 0.9rem;
-      font-size: 1rem;
+    .cell:not(.number) {
+      --chip-at: end center;
+      --chip-pad: 0 0 0.2rem;
     }
   }
 </style>

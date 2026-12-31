@@ -1,7 +1,9 @@
 <script lang="ts">
   import Header from "./components/Header.svelte";
   import CoupTable from "./components/CoupTable.svelte";
+  import PokerTable from "./components/PokerTable.svelte";
   import RouletteTable from "./components/RouletteTable.svelte";
+  import SicBoTable from "./components/SicBoTable.svelte";
   import TableView from "./components/TableView.svelte";
   import HistoryView from "./components/HistoryView.svelte";
   import HouseBot from "./components/HouseBot.svelte";
@@ -69,6 +71,10 @@
   {:else if table.cell && table.game !== "blackjack"}
     {#if table.game === "roulette"}
       <RouletteTable {table} />
+    {:else if table.game === "sic_bo"}
+      <SicBoTable {table} />
+    {:else if table.game === "three_card_poker"}
+      <PokerTable {table} />
     {:else}
       <CoupTable {table} game={table.game} />
     {/if}

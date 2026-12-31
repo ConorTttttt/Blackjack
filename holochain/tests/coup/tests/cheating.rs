@@ -23,6 +23,8 @@ async fn a_dealer_cannot_change_the_deck_or_the_draw() {
         round: ROUND,
         open: h.opens[0].clone(),
         reveals: reveals.to_vec(),
+        show: None,
+        decisions: vec![],
         cards: cards.to_vec(),
         salt,
     };
@@ -59,7 +61,7 @@ async fn a_dealer_cannot_change_the_deck_or_the_draw() {
     let seed = SeedReveal { round: 1, open: open.clone(), bet, seed: SALT };
     let seed = t.cheat(1, "raw_seed", seed).await.unwrap();
     t.sync().await;
-    let dealt = Deal { round: 1, open, reveals: vec![seed], cards: stacked, salt: SALT };
+    let dealt = Deal { round: 1, open, reveals: vec![seed], show: None, decisions: vec![], cards: stacked, salt: SALT };
     refused(t.cheat(DEALER, "raw_deal", dealt).await, "not a legal 52-card deck");
 
     // The honest deal still goes through after all that.

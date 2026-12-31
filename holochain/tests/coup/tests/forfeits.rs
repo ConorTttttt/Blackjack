@@ -20,7 +20,7 @@ async fn a_dealer_that_walks_away_pays_every_bet_as_a_win() {
     refused(claim(1).await, "still has time");
     refused(claim(DEALER).await, "waiting on you");
     let held = t.held().await;
-    let own = Claim { round: ROUND, open: held.opens[0].clone(), reveals: vec![] };
+    let own = Claim { round: ROUND, open: held.opens[0].clone(), reveals: vec![], show: None, decisions: vec![] };
     refused(t.cheat(DEALER, "raw_claim", own).await, "cannot declare its own default");
     wait_secs(LIMIT).await;
 
@@ -39,7 +39,7 @@ async fn a_dealer_that_walks_away_pays_every_bet_as_a_win() {
     // Even a modified dealer cannot now swap in the real result.
     let shoe: Vec<SealedShoe> = t.peek(DEALER, "my_shoes", ()).await;
     let SealedShoe { cards, salt, .. } = shoe[0].clone();
-    let late = Deal { round: ROUND, open: held.opens[0].clone(), reveals: seats_order(&t).await, cards, salt };
+    let late = Deal { round: ROUND, open: held.opens[0].clone(), reveals: seats_order(&t).await, show: None, decisions: vec![], cards, salt };
     t.cheat(DEALER, "raw_deal", late).await.unwrap();
     t.sync().await;
     assert_eq!(t.view(1).await.seats[0].delta, Some(200));
@@ -64,7 +64,7 @@ async fn a_player_who_hides_their_seed_loses_and_the_rest_play_on() {
     // The dealer cannot shut player 2 out early...
     let shoe: Vec<SealedShoe> = t.peek(DEALER, "my_shoes", ()).await;
     let SealedShoe { cards, salt, .. } = shoe[0].clone();
-    let hasty = Deal { round: ROUND, open: held.opens[0].clone(), reveals: held.seeds, cards, salt };
+    let hasty = Deal { round: ROUND, open: held.opens[0].clone(), reveals: held.seeds, show: None, decisions: vec![], cards, salt };
     refused(t.cheat(DEALER, "raw_deal", hasty).await, "still has time to reveal");
     wait_secs(LIMIT + 6).await; // the limit, plus the dealer's grace period
     // ...but need not wait forever.
@@ -90,7 +90,7 @@ async fn nobody_can_hide_a_seed_that_was_opened_in_time() {
 
     // Player 1 claims player 2 never opened their seed. Valid on its face, but
     // everyone holding that seed ignores the claim...
-    let lie = Claim { round: ROUND, open: open.clone(), reveals: first.seeds.clone() };
+    let lie = Claim { round: ROUND, open: open.clone(), reveals: first.seeds.clone(), show: None, decisions: vec![] };
     t.cheat(1, "raw_claim", lie).await.unwrap();
     t.sync().await;
     for i in 0..3 {
@@ -99,7 +99,7 @@ async fn nobody_can_hide_a_seed_that_was_opened_in_time() {
     // ...and a dealer doing the same only gets a dispute, never a payout.
     let shoe: Vec<SealedShoe> = t.peek(DEALER, "my_shoes", ()).await;
     let SealedShoe { cards, salt, .. } = shoe[0].clone();
-    let lie = Deal { round: ROUND, open, reveals: first.seeds, cards, salt };
+    let lie = Deal { round: ROUND, open, reveals: first.seeds, show: None, decisions: vec![], cards, salt };
     t.cheat(DEALER, "raw_deal", lie).await.unwrap();
     t.sync().await;
     let v = t.view(2).await;

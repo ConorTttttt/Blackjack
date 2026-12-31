@@ -1,8 +1,7 @@
 # Card tables on Holochain
 
-Blackjack, Dragon Tiger, Baccarat, Andar Bahar and Roulette as a Holochain
-hApp. Design notes are
-in the root `README` discussion; this tree is the build.
+Blackjack, Dragon Tiger, Baccarat, Andar Bahar, Roulette, Sic Bo and Three Card
+Poker as a Holochain hApp. Design notes are in the root `README` discussion; this tree is the build.
 
 ## Shape
 
@@ -20,7 +19,7 @@ Three DNAs:
   enforces the Blackjack rules on each one as it lands. A `Deal` whose Merkle
   proof does not open the committed root is *invalid*, not merely ignored, so a
   cheating dealer forks their own source chain.
-- **`coup`** — Dragon Tiger, Baccarat, Andar Bahar and Roulette, in the same two parts.
+- **`coup`** — the other six games, in the same two parts.
   See [below](#dragon-tiger-baccarat-andar-bahar-and-roulette).
 - **`casino`** (next phase) — one shared network: table discovery, the
   countersigned points ledger (buy-in / cash-out / session settle), and dealer
@@ -126,10 +125,10 @@ counterpart: it opens the seed when betting closes.
 They are in the coordinators, so the DNA hashes are unaffected. An older version at
 the same table sends no nudges, and counts as online.
 
-## Dragon Tiger, Baccarat, Andar Bahar and Roulette
+## The other games
 
-You put chips on one spot or several, and the cards decide. Nobody chooses
-anything after the bet, so the round is much shorter than Blackjack's:
+You put chips on one spot or several, and the cards decide. Except at poker (below),
+nobody chooses anything after the bet, so the round is much shorter than Blackjack's:
 
 ```text
 ShoeCommit <- Bet (hidden seed, stakes) <- RoundOpen <- SeedReveal <- Deal
@@ -165,6 +164,48 @@ pockets 0 to 36, and the first of those to come out of the shuffled deck is wher
 the ball lands. A number pays 35:1, a dozen or column 2:1, red, black, even, odd,
 1 to 18 and 19 to 36 pay 1:1, and zero loses all but a bet on zero. The house keeps
 1/37 on every spot. Splits, streets and corners are not offered.
+
+**Sic Bo.** Three dice, thrown with the deck too. Cards 1 to 6 in canonical order
+stand for the faces of one die, 7 to 12 for the second and 13 to 18 for the third;
+whichever of its six comes out first is what that die shows. The three groups are
+shuffled independently of each other, so all 216 throws are equally likely.
+
+| Spot | Pays | House keeps |
+| --- | --- | --- |
+| Small (4 to 10), Big (11 to 17); both lose to a triple | 1:1 | 2.8% |
+| A number | 1:1 for each die that shows it | 7.9% |
+| Two different numbers | 5:1 | 16.7% |
+| A double, a triple, any triple | 10:1, 180:1, 30:1 | 18.5%, 16.2%, 13.9% |
+| A total of 4/17, 5/16, 6/15, 7/14, 8/13, 9/12, 10/11 | 60, 30, 17, 12, 8, 6, 6:1 | 9.7% to 19.0% |
+
+**Three Card Poker.** You ante, see your three cards, then fold or play by staking
+the ante again. A dealer without a queen or better pays the ante and returns the
+play bet; otherwise the better hand wins both. A straight or better earns an ante
+bonus (1, 4 or 5:1), and Pair Plus is a side bet on your own cards (1, 4, 6, 30 or
+40:1, lost if you fold). With the right play the house keeps 3.4% of the ante, and
+2.3% of Pair Plus. The choice adds two steps:
+
+```text
+... SeedReveal <- Show (the players' cards) <- Decision (play or fold) <- Deal
+                                                                     \- or Claim
+```
+
+| Entry | Author | Validation |
+| --- | --- | --- |
+| `Show` | dealer | every seed, or the time to reveal has passed; each card proved against the sealed deck, at the place the joint shuffle gives that seat |
+| `Decision` | a player with a hand | in time |
+| `Deal` | dealer | also cites the `Show` and every decision, or the time to decide has passed |
+
+- A silent hand is played by the book: played with Q-6-4 or better, else folded.
+  The dealer can work out the result before showing the cards, so if silence meant
+  folding it could hold them back until it was too late to play a winning hand.
+- As with seeds, an ignored decision makes the round disputed, and only the first
+  `Show` and each player's first `Decision` count.
+- Everyone at the table can see the players' cards. They play against the dealer,
+  not each other, but players who share what they see have a slightly better guess
+  at the dealer's hand.
+- A dealer that quits once the cards are out owes each hand the most it could have
+  won. Hands already folded stay folded.
 
 Chips are whole and fractions go to the house, so a winning Banker bet of 10 pays
 9. A dealer that quits pays each player the most their stakes could have won
@@ -204,7 +245,8 @@ cargo test -p blackjack-core -p coup-core
 - [x] timeouts and dealer default (`tests/tests/forfeits.rs`)
 - [x] cheating scenarios (`tests/tests/cheating.rs`), driven by the test-only
       `tests/cheat_zome`, which is never bundled in the happ
-- [x] Dragon Tiger, Baccarat, Andar Bahar and Roulette, covered in `tests/coup`
+- [x] Dragon Tiger, Baccarat, Andar Bahar, Roulette, Sic Bo and Three Card Poker,
+      covered in `tests/coup`
 - [x] credits / history, derived per table
 - [ ] witnesses for disputes
 - [ ] joining a table that is already open

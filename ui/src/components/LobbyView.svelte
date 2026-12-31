@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Die from "./Die.svelte";
   import PlayingCard from "./PlayingCard.svelte";
   import Wheel from "./Wheel.svelte";
   import { GAMES } from "../lib/matchmaking.mjs";
@@ -12,7 +13,7 @@
   }: { table: Table; onNew: () => void; onBecomeHouse: () => void } = $props();
 
   // Suits are clubs, diamonds, hearts, spades; ranks count from the ace at 0.
-  const tiles: { game: GameId; line: string; cards?: [Card, Card] }[] = [
+  const tiles: { game: GameId; line: string; cards?: Card[] }[] = [
     {
       game: "blackjack",
       line: "Get closer to 21 than the dealer",
@@ -34,6 +35,12 @@
       cards: [{ rank: 9, suit: 0 }, { rank: 9, suit: 2 }],
     },
     { game: "roulette", line: "One ball, 37 pockets, bets all over" },
+    { game: "sic_bo", line: "Call what three dice will show" },
+    {
+      game: "three_card_poker",
+      line: "Three cards: play them or fold",
+      cards: [{ rank: 9, suit: 3 }, { rank: 10, suit: 3 }, { rank: 11, suit: 3 }],
+    },
   ];
 
   function choose(game: GameId) {
@@ -66,8 +73,11 @@
         <button class="tile" type="button" data-felt={t.game} onclick={() => choose(t.game)}>
           <span class="fan" aria-hidden="true">
             {#if t.cards}
-              <PlayingCard card={t.cards[0]} rot={-8} />
-              <PlayingCard card={t.cards[1]} rot={8} />
+              {#each t.cards as card, i (i)}
+                <PlayingCard {card} rot={(i - (t.cards.length - 1) / 2) * 14} />
+              {/each}
+            {:else if t.game === "sic_bo"}
+              <span class="dice">{#each [2, 5, 6] as d (d)}<Die value={d} size="3.6rem" />{/each}</span>
             {:else}
               <Wheel size="7.9rem" />
             {/if}
@@ -120,6 +130,12 @@
   .fan {
     display: flex;
     margin-bottom: 0.9rem;
+  }
+  .dice {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    height: 7.9rem;
   }
   .tile strong {
     color: var(--ink);
