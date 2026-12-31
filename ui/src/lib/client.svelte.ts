@@ -28,6 +28,7 @@ import {
   leaveOldSeats,
   leaveSeat,
   openLobby,
+  owesSeed,
   openTable,
 } from "./matchmaking.mjs";
 import type { ActKind, CoupView, GameId, History, RoundView, Stake } from "./types";
@@ -297,10 +298,13 @@ export class Table {
       if ("game" in view) this.coup = view;
       else this.view = view;
       this.lastError = null;
-      const mine = view.my_seat == null ? null : view.seats[view.my_seat];
-      if (view.phase === "shuffling" && mine?.bet != null) {
-        // Our half of the shuffle; nothing for the person to decide.
-        await this.call("player_advance", round);
+      if (owesSeed(view)) {
+        // Nothing for the person to decide.
+        const opened = await this.call<boolean>("player_advance", round);
+        if (opened && view.phase === "settled") {
+          void this.refreshHistory(); // it has the bet as lost
+          return this.scheduleRefresh();
+        }
       }
       // The history can trail the table, so ask until it has this round.
       if (

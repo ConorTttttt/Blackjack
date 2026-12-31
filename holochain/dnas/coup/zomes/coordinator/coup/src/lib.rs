@@ -5,6 +5,8 @@
 //! The dealer's app loops `dealer_advance`, a player's loops `player_advance`,
 //! and people only bet, and at poker decide what to do with their cards.
 
+use std::collections::{HashMap, HashSet};
+
 use hdk::prelude::*;
 
 use blackjack_core::{
@@ -66,56 +68,115 @@ fn my_entries<T: GameEntry>(unit: UnitEntryTypes) -> ExternResult<Vec<(Record, T
         .collect())
 }
 
-/// Everything this conductor can find for one round.
-struct Book(Vec<Record>);
+/// Fetch many records at once, asking the network only for those not held here:
+/// nothing in this app is ever updated or deleted, so a copy cannot be stale.
+fn fetch(hashes: Vec<ActionHash>) -> ExternResult<HashMap<ActionHash, Record>> {
+    let mut found = HashMap::new();
+    for options in [GetOptions::local(), GetOptions::network()] {
+        let missing: Vec<_> = hashes
+            .iter()
+            .filter(|h| !found.contains_key(*h))
+            .map(|h| GetInput::new(h.clone().into(), options.clone()))
+            .collect();
+        if missing.is_empty() {
+            break;
+        }
+        let records = HDK.with(|h| h.borrow().get(missing))?;
+        found.extend(records.into_iter().flatten().map(|r| (r.action_address().clone(), r)));
+    }
+    Ok(found)
+}
+
+/// How long after writing an entry its author may take to publish it. Ours do
+/// both in one call, so an entry linked any later was being held back.
+const PUBLISH_SLACK_MICROS: i64 = 5_000_000;
+
+/// Everything this conductor can find for one round, in the order published.
+///
+/// An author's links are dated in the order of their chain, so an entry linked
+/// late can neither pass for an earlier one nor claim to have been seen in time.
+struct Book {
+    records: Vec<Record>,
+    /// Every link's author and date, repeats included.
+    links: Vec<(AgentPubKey, Timestamp)>,
+}
+
+/// More than an honest player ever publishes in a round, several times over.
+const MAX_LINKS: usize = 32;
 
 struct Found<T> {
     hash: ActionHash,
     author: AgentPubKey,
     at: Timestamp,
-    chain_seq: u32,
     entry: T,
 }
 
 impl Book {
     fn load(round: u32) -> ExternResult<Self> {
-        let links = get_links(
+        let mut links = get_links(
             LinkQuery::try_new(round_anchor(round)?, LinkTypes::RoundToEntry)?,
             GetStrategy::Network,
         )?;
-        let mut out: Vec<Record> = Vec::new();
-        for l in links {
-            let Some(ah) = l.target.into_action_hash() else {
+        links.sort_by_key(|l| (l.timestamp, l.create_link_hash.clone()));
+        let dated = links.iter().map(|l| (l.author.clone(), l.timestamp)).collect();
+        let mut seen = HashSet::new();
+        links.retain(|l| seen.insert(l.target.clone()));
+        let targets = links.iter().filter_map(|l| l.target.clone().into_action_hash());
+        let found = fetch(targets.collect())?;
+
+        let mut out = Vec::new();
+        for (i, l) in links.iter().enumerate() {
+            let Some(r) = l.target.clone().into_action_hash().and_then(|ah| found.get(&ah)) else {
                 continue;
             };
-            if out.iter().any(|r| *r.action_address() == ah) {
+            let held_back = l.timestamp.as_micros().saturating_sub(r.action().timestamp().as_micros());
+            if record_round(r) != Some(round) || held_back > PUBLISH_SLACK_MICROS {
                 continue;
             }
-            if let Some(r) = get(ah, GetOptions::network())? {
-                if record_round(&r) == Some(round) {
-                    out.push(r);
-                }
-            }
+            // Only a modified conductor dates two of its links alike.
+            let twin = |j: usize| {
+                links.get(j).is_some_and(|m| m.timestamp == l.timestamp && m.author == l.author)
+            };
+            let seq = if twin(i + 1) || i.checked_sub(1).is_some_and(twin) {
+                get(l.create_link_hash.clone(), GetOptions::network())?
+                    .map_or(u32::MAX, |r| r.action().action_seq())
+            } else {
+                0
+            };
+            out.push((l.timestamp, seq, r.clone()));
         }
-        Ok(Book(out))
+        out.sort_by_key(|(at, seq, _)| (*at, *seq));
+        let records: Vec<Record> = out.into_iter().map(|(_, _, r)| r).collect();
+        Ok(Book {
+            records,
+            links: dated,
+        })
     }
 
     fn all<T: GameEntry>(&self) -> impl Iterator<Item = Found<T>> + '_ {
-        self.0.iter().filter_map(|r| {
+        self.records.iter().filter_map(|r| {
             Some(Found {
                 hash: r.action_address().clone(),
                 author: r.action().author().clone(),
                 at: r.action().timestamp(),
-                chain_seq: r.action().action_seq(),
                 entry: app_entry::<T>(r)?,
             })
         })
     }
 
-    /// The entry that stands when its author published several: the first on
-    /// their own chain, so gossip order cannot matter and nobody can revise.
+    /// Had a player buried the round in entries by then? That can hold up an
+    /// honest dealer for longer than its time limit.
+    fn flooded(&self, players: &[AgentPubKey], by: Timestamp) -> bool {
+        players.iter().any(|p| {
+            let theirs = self.links.iter().filter(|(who, at)| who == p && *at <= by);
+            theirs.count() > MAX_LINKS
+        })
+    }
+
+    /// The entry that stands when its author published several: the first they
+    /// published, so gossip order cannot matter and nobody can revise.
     fn first<T: GameEntry>(&self, wanted: impl Fn(&Found<T>) -> bool) -> Option<Found<T>> {
-        self.all::<T>().filter(wanted).min_by_key(|f| f.chain_seq)
+        self.all::<T>().find(|f| wanted(f))
     }
 }
 
@@ -219,6 +280,21 @@ impl Table {
         hands(&open.hash, &round, &show.entry.reveals, &show.hash, &decisions).map(Some)
     }
 
+    /// A bet sat out because its seed came too late is returned. Its player may
+    /// have been shut out on purpose, and nobody else can tell. A seed that is
+    /// never opened loses the stake.
+    fn return_late_bets(&self, mut results: Vec<SettledBet>) -> Vec<SettledBet> {
+        let seeds = self.seeds();
+        for r in &mut results {
+            let opened = seeds.iter().any(|s| s.entry.bet == r.bet.hash);
+            if opened && r.result.outcome == Outcome::PlayerForfeit {
+                r.result.outcome = Outcome::Push;
+                r.result.delta = 0;
+            }
+        }
+        results
+    }
+
     fn judge(&self) -> ExternResult<Judgement> {
         let Some(open) = &self.open else {
             return Ok(Judgement::Open);
@@ -227,10 +303,17 @@ impl Table {
         // seed that was opened in time can.
         let deadline = seed_deadline(&self.seats, open.at);
         let seeds = self.seeds();
+        let published: Vec<_> = self.book.all::<SeedReveal>().collect();
+        // Any copy of a seed will do: they are all alike.
         let ignores_a_seed = |used: &[ActionHash]| {
-            seeds
-                .iter()
-                .any(|r| r.at <= deadline && !used.contains(&r.hash))
+            let opened = |bet: &ActionHash| {
+                published.iter().any(|r| r.entry.bet == *bet && used.contains(&r.hash))
+            };
+            seeds.iter().any(|r| r.at <= deadline && !opened(&r.entry.bet))
+        };
+        // A claim may cite only what was published to the table.
+        let all_published = |used: &[ActionHash]| {
+            used.iter().all(|h| published.iter().any(|r| r.hash == *h))
         };
         let latest = latest_believable()?;
         let dated_ahead = |at: Timestamp| at > latest;
@@ -246,12 +329,22 @@ impl Table {
         };
         let other_hands = |cited: &Option<ActionHash>, by: Timestamp| match &show {
             Some(s) if s.at <= by => cited.as_ref() != Some(&s.hash),
-            _ => false,
+            // Hands the players were never shown.
+            _ => cited.is_some(),
+        };
+        let all_standing = |used: &[ActionHash]| {
+            used.iter().all(|h| decisions.iter().any(|d| d.hash == *h))
         };
 
         let deal = self
             .book
-            .first::<Deal>(|d| d.entry.open == open.hash)
+            .first::<Deal>(|d| {
+                // Until its hands were shown to the players, a deal is no result.
+                let shown = d.entry.show.as_ref().map_or(true, |cited| {
+                    self.book.all::<Show>().any(|s| s.hash == *cited)
+                });
+                d.entry.open == open.hash && shown
+            })
             .filter(|d| !dated_ahead(d.at));
         // A claim that hides a seed is just wrong; anyone can make a proper one.
         let claim = self
@@ -259,6 +352,8 @@ impl Table {
             .all::<Claim>()
             .filter(|c| c.entry.open == open.hash)
             .filter(|c| !dated_ahead(c.at) && !ignores_a_seed(&c.entry.reveals))
+            .filter(|c| !self.book.flooded(&self.seats.players, c.at))
+            .filter(|c| all_published(&c.entry.reveals) && all_standing(&c.entry.decisions))
             .filter(|c| !other_hands(&c.entry.show, c.at))
             .filter(|c| !ignores_a_decision(&c.entry.decisions, c.at))
             .min_by_key(|c| (c.at, c.hash.clone()));
@@ -275,12 +370,12 @@ impl Table {
                 }
                 // An error means evidence is still on its way; look again later.
                 Ok(match deal_result(self.seats.game, &d.entry) {
-                    Ok((coup, results)) => Judgement::Settled(Some(coup), results),
+                    Ok((coup, results)) => Judgement::Settled(Some(coup), self.return_late_bets(results)),
                     Err(_) => Judgement::Open,
                 })
             }
             (_, Some(c)) => Ok(match claim_result(&self.seats, &c.entry) {
-                Ok((_, results)) => Judgement::Settled(None, results),
+                Ok((_, results)) => Judgement::Settled(None, self.return_late_bets(results)),
                 Err(_) => Judgement::Open,
             }),
             _ => Ok(Judgement::Open),
@@ -597,7 +692,8 @@ pub fn decide(DecideInput { round, play }: DecideInput) -> ExternResult<ActionHa
 }
 
 /// The one duty a player has besides betting: open their seed once betting has
-/// closed. Safe to call on a timer; returns whether it did anything.
+/// closed, however late: that still gets the bet back. Safe to call on a timer;
+/// returns whether it did anything.
 #[hdk_extern]
 pub fn player_advance(round: u32) -> ExternResult<bool> {
     let t = Table::load(round)?;
@@ -605,7 +701,7 @@ pub fn player_advance(round: u32) -> ExternResult<bool> {
     let Some(open) = &t.open else {
         return Ok(false);
     };
-    if !matches!(t.judge()?, Judgement::Open) || t.seeds().iter().any(|r| r.author == me) {
+    if t.seeds().iter().any(|r| r.author == me) {
         return Ok(false);
     }
     let Some(bet) = t
@@ -632,6 +728,8 @@ pub fn player_advance(round: u32) -> ExternResult<bool> {
     Ok(true)
 }
 
+const FLOODED: &str = "a player flooded this round, so the dealer may take its time";
+
 /// The dealer has kept the table waiting too long: collect. Pays every live bet
 /// in the round, not just the caller's.
 #[hdk_extern]
@@ -644,8 +742,12 @@ pub fn claim_default(round: u32) -> ExternResult<ActionHash> {
         return Err(guest_err("the round is waiting on you"));
     }
     let claim = t.claim(round)?;
-    if sys_time()? < claim_result(&t.seats, &claim)?.0 {
+    let now = sys_time()?;
+    if now < claim_result(&t.seats, &claim)?.0 {
         return Err(guest_err("the dealer still has time to act"));
+    }
+    if t.book.flooded(&t.seats.players, now) {
+        return Err(guest_err(FLOODED));
     }
     publish(round, EntryTypes::Claim(claim))
 }
@@ -763,7 +865,9 @@ pub fn get_round(round: u32) -> ExternResult<RoundView> {
         Judgement::Open if t.open.is_some() => {
             let (due, _) = claim_result(&t.seats, &t.claim(round)?)?;
             v.dealer_deadline = Some(due.as_millis());
-            v.can_claim = !v.i_am_dealer && sys_time()? >= due;
+            let now = sys_time()?;
+            v.can_claim =
+                !v.i_am_dealer && now >= due && !t.book.flooded(&t.seats.players, now);
         }
         Judgement::Open => {}
     }

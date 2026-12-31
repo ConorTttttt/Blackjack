@@ -83,6 +83,14 @@ async fn a_player_who_hides_their_seed_loses_and_the_rest_play_on() {
     assert_eq!(v.phase, "settled");
     assert_eq!(v.seats[1].outcome, Some(Outcome::PlayerForfeit));
     assert_eq!(v.seats[1].delta, Some(-i64::from(BET)));
+
+    // Opened after all: the bet comes back, and nobody else's result moves.
+    t.open_seed(2).await;
+    for i in 0..3 {
+        let now = t.view(i).await;
+        assert_eq!((now.phase.as_str(), now.seats[1].delta), ("settled", Some(0)));
+        assert_eq!(now.seats[0].delta, v.seats[0].delta);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -110,7 +118,8 @@ async fn nobody_can_hide_the_other_sides_moves() {
     };
     t.cheat(1, "raw_settlement", lie).await.unwrap();
     t.sync().await;
-    assert_eq!(t.view(DEALER).await.phase, "disputed");
+    // Everyone holds that card, and the player's own move, so nothing changes.
+    assert_eq!(t.view(DEALER).await.phase, "playing");
 
     // The dealer claims the player never answered. First with a made-up
     // deadline, then the right one: valid on its face, but the player's app

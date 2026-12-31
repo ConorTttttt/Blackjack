@@ -34,6 +34,21 @@ raw!(
     raw_claim: Claim,
 );
 
+macro_rules! held_back {
+    ($($name:ident: $t:ident),* $(,)?) => {$(
+        /// Written to the chain but not published; `raw_link` does that later.
+        #[hdk_extern]
+        pub fn $name(e: $t) -> ExternResult<ActionHash> {
+            create_entry(EntryTypes::$t(e))
+        }
+    )*};
+}
+held_back!(
+    held_open: RoundOpen,
+    held_seed: SeedReveal,
+    held_decision: Decision,
+);
+
 /// Hashes of everything held for a round, by kind, to build crafted entries from.
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Held {
@@ -83,6 +98,21 @@ pub fn my_shoes(_: ()) -> ExternResult<Vec<SealedShoe>> {
         .iter()
         .filter_map(|r| game_entry(r).and_then(SealedShoe::pick))
         .collect())
+}
+
+/// The seed behind the caller's bet, which is theirs to reveal.
+#[hdk_extern]
+pub fn my_secret(_: ()) -> ExternResult<[u8; 32]> {
+    let records = query(
+        ChainQueryFilter::new()
+            .entry_type(UnitEntryTypes::SecretSeed.try_into()?)
+            .include_entries(true),
+    )?;
+    records
+        .iter()
+        .find_map(|r| game_entry(r).and_then(SecretSeed::pick))
+        .map(|s| s.seed)
+        .ok_or_else(|| wasm_error!(WasmErrorInner::Guest("no seed".into())))
 }
 
 /// What peers say to an otherwise good entry signed by someone with no seat.
