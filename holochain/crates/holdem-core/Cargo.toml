@@ -1,0 +1,16 @@
+[package]
+name = "holdem-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Texas Hold'em without a trusted dealer: a jointly encrypted deck, betting, and showdown. No Holochain, no I/O."
+
+[dependencies]
+serde.workspace = true
+serde_bytes = "0.11"
+sha2.workspace = true
+blackjack-core.workspace = true
+curve25519-dalek = { version = "4.1.3", default-features = false, features = ["alloc", "precomputed-tables", "zeroize"] }
+
+[dev-dependencies]
+serde_json = "1"

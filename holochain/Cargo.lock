@@ -2506,6 +2506,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "holdem-core"
+version = "0.1.0"
+dependencies = [
+ "blackjack-core",
+ "curve25519-dalek 4.1.3",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "holo_hash"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

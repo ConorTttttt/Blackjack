@@ -11,6 +11,7 @@ members = [
   "dnas/coup/zomes/coordinator/coup",
   "tests/coup",
   "tests/coup/cheat_zome",
+  "crates/holdem-core",
 ]
 
 [workspace.package]
@@ -35,3 +36,10 @@ opt-level = "z"
 
 [profile.release]
 opt-level = "z"
+
+# The curve arithmetic behind Hold'em is far too slow when built for size.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.release.package.curve25519-dalek]
+opt-level = 3

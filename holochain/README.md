@@ -242,7 +242,7 @@ cd holochain
 nix develop
 
 # pure rules — fast, no Holochain
-cargo test -p blackjack-core -p coup-core
+cargo test -p blackjack-core -p coup-core -p holdem-core
 
 # everything: zomes -> wasm, pack, core tests, sweettests
 ./scripts/test.sh
@@ -258,6 +258,10 @@ cargo test -p blackjack-core -p coup-core
 - [x] Dragon Tiger, Baccarat, Andar Bahar, Roulette, Sic Bo and Three Card Poker,
       covered in `tests/coup`
 - [x] credits / history, derived per table
+- [ ] Texas Hold'em between players, with nobody trusted to deal. The jointly
+      encrypted deck, the betting and the showdown are done and tested
+      (`crates/holdem-core`); its DNA and screens are not. The cryptography is our
+      own code for published protocols and nobody else has reviewed it
 - [ ] witnesses for disputes
 - [ ] joining a table that is already open
 - [ ] `casino` DNA: countersigned points ledger + table discovery

@@ -12,7 +12,7 @@ for dna in dnas/table/workdir dnas/coup/workdir tests/cheat_dna tests/coup/cheat
   hc dna pack "$dna"
 done
 
-cargo test -p blackjack-core -p coup-core
+cargo test -p blackjack-core -p coup-core -p holdem-core
 
 # Each test runs two conductors, so: groups side by side, one test at a time in
 # each. Set JOBS=1 to run the groups one after another on a small machine.
