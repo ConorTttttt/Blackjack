@@ -180,6 +180,14 @@ pub fn forged_commit_verdicts(good: ActionHash) -> ExternResult<(bool, bool)> {
     ))
 }
 
+/// How many links the caller has published in a round, repeats included.
+#[hdk_extern]
+pub fn links_by_me(round: u32) -> ExternResult<usize> {
+    let me = agent_info()?.agent_initial_pubkey;
+    let query = LinkQuery::try_new(round_anchor(round)?, LinkTypes::RoundToEntry)?;
+    Ok(get_links(query, GetStrategy::Local)?.iter().filter(|l| l.author == me).count())
+}
+
 /// The seeds the caller has opened.
 #[hdk_extern]
 pub fn my_seeds(_: ()) -> ExternResult<Vec<ActionHash>> {

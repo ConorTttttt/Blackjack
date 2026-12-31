@@ -139,6 +139,12 @@ async fn nobody_can_hide_the_other_sides_moves() {
     t.cheat(DEALER, "raw_timeout", timeout(deadline)).await.unwrap();
     t.sync().await;
     assert_eq!(t.view(1).await.phase, "disputed");
+
+    // It works once: nobody bets with that dealer here again.
+    let _: DealerStep = t.call(DEALER, "dealer_advance", ROUND + 1).await.unwrap();
+    t.sync().await;
+    let again = PlaceBetInput { round: ROUND + 1, amount: BET };
+    refused(t.call::<_, ActionHash>(1, "place_bet", again).await, "is disputed");
 }
 
 #[tokio::test(flavor = "multi_thread")]
