@@ -125,9 +125,16 @@
     </div>
   {:else}
     <h1>Pick a table</h1>
-    <div class="sub">Your own table, which nobody else can join once play starts.</div>
+    <div class="sub">
+      {#if table.online}
+        Your own table, which nobody else can join once play starts. Or practise alone, against a
+        computer dealer.
+      {:else}
+        You are not connected to other players, so here you practise alone, against a computer dealer.
+      {/if}
+    </div>
     <div class="tiles">
-      {#each tiles as t (t.game)}
+      {#each tiles.filter((t) => table.online || !GAMES[t.game].peers) as t (t.game)}
         {@const host = openBy(t.game)}
         <button class="tile" type="button" data-felt={t.game} onclick={() => choose(t.game)}>
           <span class="fan" aria-hidden="true">
@@ -149,7 +156,7 @@
         </button>
       {/each}
     </div>
-    {#if !party.here}<button type="button" onclick={onBecomeHouse}>Run the house</button>{/if}
+    {#if table.online && !party.here}<button type="button" onclick={onBecomeHouse}>Run the house</button>{/if}
   {/if}
   {#if table.lastError}
     <div class="sub" style="color:var(--danger)">{table.lastError}</div>

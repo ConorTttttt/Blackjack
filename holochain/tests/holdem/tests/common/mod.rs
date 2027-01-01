@@ -13,7 +13,7 @@ use holochain::sweettest::*;
 
 // --- zome I/O mirrors (field names must match the coordinator) -------------
 
-#[derive(serde::Serialize, Debug)]
+#[derive(serde::Serialize, Debug, Clone)]
 pub struct AdvanceInput {
     pub round: u32,
     pub deal_me_in: bool,
@@ -178,6 +178,21 @@ impl Table {
     {
         self.try_zome("holdem", i, f, input).await
     }
+    /// Call what the app calls on a timer. Like the app, try again when a record could not
+    /// be fetched from the others just then.
+    async fn poll<I, O>(&self, i: usize, f: &str, input: I) -> O
+    where
+        I: serde::Serialize + std::fmt::Debug + Clone,
+        O: serde::de::DeserializeOwned + std::fmt::Debug,
+    {
+        for _ in 0..5 {
+            match self.call(i, f, input.clone()).await {
+                Err(e) if e.contains("Failed to get Record") => wait_secs(1).await,
+                result => return result.unwrap(),
+            }
+        }
+        self.call(i, f, input).await.unwrap()
+    }
     /// Publish a hand-made entry as agent `i`.
     pub async fn cheat<I>(&self, i: usize, f: &str, input: I) -> Result<ActionHash, String>
     where
@@ -201,10 +216,10 @@ impl Table {
         self.peek(i, "fresh_key", round).await
     }
     pub async fn view(&self, i: usize, round: u32) -> RoundView {
-        self.call(i, "get_round", round).await.unwrap()
+        self.poll(i, "get_round", round).await
     }
     pub async fn advance(&self, i: usize, round: u32) -> bool {
-        self.call(i, "advance", AdvanceInput { round, deal_me_in: true }).await.unwrap()
+        self.poll(i, "advance", AdvanceInput { round, deal_me_in: true }).await
     }
 
     /// Run the apps of these players until none has anything to do.

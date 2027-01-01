@@ -7,6 +7,7 @@ members = [
   "tests",
   "tests/cheat_zome",
   "crates/coup-core",
+  "crates/practice",
   "dnas/coup/zomes/integrity/coup_integrity",
   "dnas/coup/zomes/coordinator/coup",
   "tests/coup",

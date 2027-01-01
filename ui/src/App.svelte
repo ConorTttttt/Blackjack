@@ -11,6 +11,7 @@
   import LobbyView from "./components/LobbyView.svelte";
   import NewTableDialog from "./components/NewTableDialog.svelte";
   import { Table } from "./lib/client.svelte";
+  import { isWeaveContext } from "@theweave/api";
   import type { HouseGame } from "./lib/types";
 
   const params = new URLSearchParams(location.search);
@@ -24,13 +25,19 @@
   let nav = $state<"table" | "history">("table");
 
   let context = $derived(
-    !table ? undefined : dealing ? "dealing" : table.cell ? "at the table" : "lobby",
+    !table ? undefined : dealing ? "dealing" : table.practising ? "practice" : table.cell ? "at the table" : "lobby",
   );
 
   $effect(() => {
     Table.connect()
       .then((t) => (table = t))
-      .catch((e) => (connectError = String(e?.message ?? e)));
+      .catch((e) => {
+        // A web page, or a conductor we cannot reach: one can still practise. In a party
+        // the connection is there, so something is wrong.
+        if (isWeaveContext()) connectError = String(e?.message ?? e);
+        else table = Table.offline();
+        console.warn("No connection to Holochain", e);
+      });
   });
 </script>
 
@@ -48,12 +55,7 @@
 <main class="workspace">
   {#if connectError}
     <div class="empty-hero">
-      <div class="lead">Not connected to a conductor</div>
-      <div class="sub">
-        Run the UI inside <code>hc-spin</code> (or the packaged desktop app). Dev loop:
-        <code>cd ui && nix develop ../holochain -c npm run app</code> with
-        <code>npm run dev</code> in another terminal.
-      </div>
+      <div class="lead">The games could not connect to your party</div>
       <div class="sub mono" style="color:var(--danger)">{connectError}</div>
     </div>
   {:else if !table}

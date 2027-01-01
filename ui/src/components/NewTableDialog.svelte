@@ -23,7 +23,10 @@
   let size = $state(2);
   // svelte-ignore state_referenced_locally — start from the last game played
   let game = $state<GameId>(table.game);
-  const games = Object.entries(GAMES) as [GameId, (typeof GAMES)[GameId]][];
+  // svelte-ignore state_referenced_locally — the connection does not change while this is open
+  const games = (Object.entries(GAMES) as [GameId, (typeof GAMES)[GameId]][]).filter(
+    ([, g]) => table.online || !g.peers,
+  );
 
   $effect(() => {
     el.showModal();
@@ -64,6 +67,12 @@
     find(code);
   }
 
+  function practise() {
+    table.leaveTable();
+    void table.practise(game).catch((e) => (table.lastError = String(e?.message ?? e)));
+    el.close();
+  }
+
   function dealParty() {
     table.leaveTable();
     table.cancelSearch();
@@ -77,6 +86,20 @@
     el.close();
   }
 </script>
+
+{#snippet practice()}
+  {#if peers}
+    <p class="sub">{GAMES[game].name} has no practice table yet: it needs another player.</p>
+  {:else}
+    <button class="card choice" type="button" onclick={practise}>
+      <strong>Practice alone</strong>
+      <span class="sub">
+        The computer deals, and nobody else is at the table. You start with a fresh 1,000, which
+        stays out of your other games.
+      </span>
+    </button>
+  {/if}
+{/snippet}
 
 <dialog bind:this={el} onclose={onClose}>
   <div class="dialog-head">
@@ -100,7 +123,9 @@
     {/each}
   </div>
 
-  {#if party.here}
+  {#if !table.online}
+    <div class="choices">{@render practice()}</div>
+  {:else if party.here}
     <div class="choices">
       <button class="card choice" type="button" onclick={quickPlay}>
         <strong>Play</strong>
@@ -118,6 +143,7 @@
           </span>
         </button>
       {/if}
+      {@render practice()}
     </div>
   {:else}
   <div class="choices">
@@ -168,6 +194,7 @@
         </button>
       </div>
     </div>
+    {@render practice()}
   </div>
   {/if}
 </dialog>

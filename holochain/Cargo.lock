@@ -5542,6 +5542,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "practice"
+version = "0.1.0"
+dependencies = [
+ "blackjack-core",
+ "coup-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "predicates"
 version = "3.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

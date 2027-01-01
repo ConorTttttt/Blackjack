@@ -51,10 +51,12 @@
         <Chip value={25} size="1.1rem" bare /> {balance.toLocaleString()}
       </span>
     {/if}
-    <span class="peer" class:syncing>
-      <span class="dot"></span>
-      <span class="mono peer-lbl">{peerLabel}</span>
-    </span>
+    {#if table?.online !== false}
+      <span class="peer" class:syncing>
+        <span class="dot"></span>
+        <span class="mono peer-lbl">{peerLabel}</span>
+      </span>
+    {/if}
     <button class="ghost" type="button" onclick={() => theme.toggle()} title="Toggle theme">
       {theme.current === "dark" ? "☀" : "☾"}
     </button>

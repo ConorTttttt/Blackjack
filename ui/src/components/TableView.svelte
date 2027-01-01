@@ -157,7 +157,9 @@
         title="Double is only available on your first two cards"
         onclick={() => guard(() => table.move("double"))}>Double</button
       >
-      <span class="note">you stand automatically in {left(me?.deadline)}</span>
+      {#if left(me?.deadline)}
+        <span class="note">you stand automatically in {left(me?.deadline)}</span>
+      {/if}
     </div>
   {:else if v?.phase === "settled" || v?.phase === "disputed"}
     <div class="row wrap settled">

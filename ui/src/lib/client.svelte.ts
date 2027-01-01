@@ -12,6 +12,7 @@
 import {
   AppWebsocket,
   type AppClient,
+  decodeHashFromBase64,
   encodeHashToBase64,
 } from "@holochain/client";
 import {
@@ -37,6 +38,7 @@ import {
   type Offer,
 } from "./matchmaking.mjs";
 import { party } from "./party.svelte";
+import { openPractice } from "./practice";
 import type {
   ActKind,
   CoupView,
@@ -59,6 +61,8 @@ export function newCode(game: GameId): string {
   const bytes = crypto.getRandomValues(new Uint8Array(CODE_LENGTH));
   return GAMES[game].code + Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
 }
+/** The `cell` of a table where the computer deals: it is in the page, not in Holochain. */
+const PRACTICE = "practice";
 /** Where we sit, kept for when the party opens the app again. */
 const SEAT = "bj:seat";
 
@@ -86,10 +90,10 @@ async function withRetry<T>(fn: () => Promise<T>, tries = 6, delayMs = 700): Pro
 }
 
 export class Table {
-  client: AppClient;
+  #client: AppClient | null;
   myPubKeyB64 = $state("");
 
-  /** the clone we are seated at (`"table.N"`), or null while in the lobby */
+  /** the clone we are seated at (`"table.N"`) or `PRACTICE`, or null while in the lobby */
   cell = $state<string | null>(null);
   /** set while waiting for a seat; `code` for a private game */
   searching = $state<{
@@ -124,6 +128,8 @@ export class Table {
   pending = $state<string | null>(null);
   lastError = $state<string | null>(null);
 
+  /** how to call the practice table we are at */
+  #practice: ((fn: string, payload: unknown) => Promise<unknown>) | null = null;
   #debounce: ReturnType<typeof setTimeout> | null = null;
   #search = 0;
   #misses = 0;
@@ -134,8 +140,30 @@ export class Table {
   /** the moment in the hand we last chose what to do at */
   #decided: string | null = null;
 
-  private constructor(client: AppClient) {
-    this.client = client;
+  private constructor(client: AppClient | null) {
+    this.#client = client;
+  }
+
+  get client(): AppClient {
+    if (!this.#client) throw new Error("not connected to Holochain");
+    return this.#client;
+  }
+
+  /** There are others to play with; without Holochain there is only practice. */
+  get online(): boolean {
+    return this.#client !== null;
+  }
+
+  /** The computer deals, and nobody else is at the table. */
+  get practising(): boolean {
+    return this.cell === PRACTICE;
+  }
+
+  /** Just the practice tables, for when there is no Holochain to connect to. */
+  static offline(): Table {
+    const t = new Table(null);
+    t.loading = false;
+    return t;
   }
 
   static async connect(): Promise<Table> {
@@ -241,6 +269,22 @@ export class Table {
     this.searching = null;
   }
 
+  /** Sit down at a table of our own, where the computer deals. */
+  async practise(game: GameId) {
+    this.cancelSearch();
+    const me = this.myPubKeyB64 ? decodeHashFromBase64(this.myPubKeyB64) : new Uint8Array(39);
+    this.#practice = await openPractice(game, me);
+    this.game = game;
+    this.cell = PRACTICE;
+    this.dealerAway = false;
+    this.round = 0;
+    this.lastError = null;
+    this.clearRound();
+    this.history = null;
+    await this.refresh();
+    await this.refreshHistory();
+  }
+
   private async sitAt(cell: string) {
     const zome = caller(this.client, cell);
     const round = await currentRound(zome);
@@ -259,7 +303,7 @@ export class Table {
 
   /** Back to the lobby. A hand left unfinished will stand on what it has. */
   leaveTable() {
-    if (this.cell) void leaveSeat(this.client, this.cell, this.round).catch(() => {});
+    if (this.cell && !this.practising) void leaveSeat(this.client, this.cell, this.round).catch(() => {});
     this.cell = null;
     this.dealerAway = false;
     this.clearRound();
@@ -334,7 +378,7 @@ export class Table {
   private watchDealer() {
     const tick = () => {
       const cell = this.cell;
-      if (!cell) return;
+      if (!cell || this.practising) return;
       const heard = (online: boolean) => {
         if (cell !== this.cell) return;
         this.#misses = online ? 0 : this.#misses + 1;
@@ -355,6 +399,7 @@ export class Table {
   private async call<T>(fn_name: string, payload: unknown): Promise<T> {
     const cell = this.cell;
     if (!cell) throw new Error("not at a table");
+    if (this.practising && this.#practice) return (await this.#practice(fn_name, payload)) as T;
     return withRetry(() => caller(this.client, cell)(fn_name, payload) as Promise<T>);
   }
 
@@ -511,7 +556,7 @@ export class Table {
   // ---- shared --------------------------------------------------------
 
   private async act(fn_name: string, payload: unknown) {
-    this.pending = "Published locally — propagating to peers…";
+    if (!this.practising) this.pending = "Published locally — propagating to peers…";
     try {
       await this.call(fn_name, payload);
       await this.refresh();
