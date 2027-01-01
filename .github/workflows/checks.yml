@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RUST: 1.94.0
+  RUST: 1.95.0
   CARGO_INCREMENTAL: 0
   # Debug info would take more disk than the machine has.
   CARGO_PROFILE_DEV_DEBUG: 0
