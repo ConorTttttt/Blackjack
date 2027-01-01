@@ -24,18 +24,18 @@ pub fn init(_: ()) -> ExternResult<InitCallbackResult> {
         .into_iter()
         .map(|f| (zome.clone(), FunctionName::from(f)))
         .collect();
-    create_cap_grant(ZomeCallCapGrant {
-        tag: "live".into(),
-        access: CapAccess::Unrestricted,
-        functions: GrantedFunctions::Listed(functions),
-    })?;
+    create_cap_grant(CapGrantEntry::new_zome_call_grant(
+        "live".into(),
+        GrantConstraint::Unrestricted,
+        GrantedFunctions::Listed(functions),
+    ))?;
     Ok(InitCallbackResult::Pass)
 }
 
 /// Everything at a table is published with a link, so that is what to look for.
 #[hdk_extern(infallible)]
 pub fn post_commit(actions: Vec<SignedActionHashed>) {
-    if !actions.iter().any(|a| matches!(a.action(), Action::CreateLink(_))) {
+    if !actions.iter().any(|a| matches!(a.action().data, ActionData::CreateLink(_))) {
         return;
     }
     if let Err(e) = nudge_table() {

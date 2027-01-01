@@ -6,8 +6,8 @@
 > stand up. Come here only for an installable `.AppImage` / `.dmg` / `.exe`.
 
 The desktop build wraps `blackjack.webhapp` with **Holochain Kangaroo**
-(`github.com/holochain/kangaroo-electron`, branch `main-0.6` — targets
-Holochain 0.6.x, matching the `holochain/` tree). Kangaroo bundles a conductor +
+(`github.com/holochain/kangaroo-electron`, branch `main-0.7` — targets
+Holochain 0.7.x, matching the `holochain/` tree). Kangaroo bundles a conductor +
 lair keystore + the webhapp and serves the UI in an Electron window.
 
 Kangaroo is a template you *fork*, not a dependency. **All three sections below
@@ -35,7 +35,7 @@ cd holochain && nix develop -c ./scripts/pack-webhapp.sh
 ## 2. Set up the fork
 
 ```bash
-git clone -b main-0.6 https://github.com/holochain/kangaroo-electron blackjack-kangaroo
+git clone -b main-0.7 https://github.com/holochain/kangaroo-electron blackjack-kangaroo
 cd blackjack-kangaroo
 cp ../electron/kangaroo.config.ts .
 cp ../electron/dealer-loop.mjs .

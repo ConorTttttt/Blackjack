@@ -3,6 +3,7 @@
   import { copy } from "../lib/hash";
   import type { Table } from "../lib/client.svelte";
   import { GAMES, HOUSE_GAMES, runHouse } from "../lib/matchmaking.mjs";
+  import { party } from "../lib/party.svelte";
   import type { GameId, HouseGame } from "../lib/types";
 
   let {
@@ -49,7 +50,11 @@
         code: game?.code,
         size: game?.size,
         startNow: () => startNow,
-        onWaiting: (n) => (queues[g] = n),
+        hold: party.here,
+        onWaiting: (n) => {
+          queues[g] = n;
+          if (n === 0) startNow = false;
+        },
         cancelled: () => !alive,
         log: tell,
       }).catch((e) => tell(`error: ${String((e as Error)?.message ?? e)}`));
@@ -64,15 +69,33 @@
   <div class="row" style="justify-content:space-between">
     <div class="row">
       <span class="dot"></span>
-      <strong>You are the house</strong>
-      {#if !opened || !game}<span class="pill accent">{waiting} waiting</span>{/if}
+      <strong>{party.here && game ? `You are dealing ${GAMES[game.game].name}` : "You are the house"}</strong>
+      {#if !opened || !game || party.here}<span class="pill accent">{waiting} waiting</span>{/if}
     </div>
     {#if onLeave}
-      <button class="tiny ghost" type="button" onclick={onLeave}>Close the house</button>
+      <button class="tiny ghost" type="button" onclick={onLeave}>{party.here ? "Stop dealing" : "Close the house"}</button>
     {/if}
   </div>
 
-  {#if game && !opened}
+  {#if game && party.here}
+    <div class="share">
+      <p class="sub">
+        {#if waiting === 0}
+          {opened ? "Anybody else can wait here for the next table." : "Your party sees that you are dealing."}
+        {:else}
+          Start when everybody is there. Nobody can join that table afterwards.
+        {/if}
+      </p>
+      <button
+        class="primary"
+        type="button"
+        disabled={waiting === 0 || startNow}
+        onclick={() => (startNow = true)}
+      >
+        {waiting === 0 ? "Waiting for players" : `Start with ${waiting} ${waiting === 1 ? "player" : "players"}`}
+      </button>
+    </div>
+  {:else if game && !opened}
     <div class="share">
       <span class="field-label">Share this {GAMES[game.game].name} code with your players:</span>
       <div class="code">{game.code}</div>

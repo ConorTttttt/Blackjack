@@ -95,7 +95,7 @@ impl Table {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dna);
         let dna = SweetDnaFile::from_bundle(&path).await.unwrap();
         // A relay and bootstrap of our own, so the tests need no internet.
-        let mut conductors = SweetConductorBatch::from_standard_config_rendezvous(agents).await;
+        let mut conductors = SweetConductorBatch::standard(agents).await;
         // Install under an explicit role name so `create_clone_cell` can target
         // it (a bare DnaFile's role name is its DNA hash, not "coup").
         let role = ("coup".to_string(), dna);
@@ -116,7 +116,7 @@ impl Table {
         seed: &str,
         props: &TableProps,
     ) -> Result<SweetCell, String> {
-        let yaml = serde_yaml::to_value(props).unwrap();
+        let yaml = yaml_serde::to_value(props).unwrap();
         let clone = self.conductors[i]
             .create_clone_cell(
                 &"blackjack".to_string(),
@@ -126,6 +126,7 @@ impl Table {
                         .with_network_seed(seed.to_string())
                         .with_properties(YamlProperties::new(yaml)),
                     membrane_proof: None,
+                    init_properties: Default::default(),
                     name: Some(seed.to_string()),
                 },
             )

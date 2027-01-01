@@ -5,7 +5,7 @@
   import FeltText from "./FeltText.svelte";
   import PlayingCard from "./PlayingCard.svelte";
   import type { Table } from "../lib/client.svelte";
-  import { shortHash } from "../lib/hash";
+  import { party } from "../lib/party.svelte";
   import { HOLDEM_HAND_TEXT, type HoldemAction, type HoldemSeatView } from "../lib/types";
 
   let { table }: { table: Table } = $props();
@@ -79,8 +79,8 @@
     ].filter((q) => q.to >= low && q.to <= high),
   );
 
-  /** The end of the key is enough to tell six players apart. */
-  const short = (s: HoldemSeatView) => shortHash(s.player).slice(-4);
+  /** Without a name, the end of the key is enough to tell six players apart. */
+  const short = (s: HoldemSeatView) => party.nameOf(s.player, (key) => key.slice(-4));
   const nameOf = (i: number) => (i === v?.my_seat ? "You" : short(v!.seats[i]));
 
   let hint = $derived.by(() => {

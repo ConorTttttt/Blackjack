@@ -6,7 +6,7 @@
   import FeltText from "./FeltText.svelte";
   import Hand from "./Hand.svelte";
   import type { Table } from "../lib/client.svelte";
-  import { shortHash } from "../lib/hash";
+  import { party } from "../lib/party.svelte";
   import { sideText, winnings, type Card, type CoupGameId, type NamedSide } from "../lib/types";
 
   type HandsGame = Extract<CoupGameId, "dragon_tiger" | "baccarat" | "andar_bahar">;
@@ -134,7 +134,7 @@
               {#each seat.stakes.filter((x) => x.on === s) as stake (s)}
                 <ChipStack
                   amount={stake.amount}
-                  label={i === v?.my_seat ? "You" : shortHash(seat.player)}
+                  label={i === v?.my_seat ? "You" : party.nameOf(seat.player)}
                 />
               {/each}
             {/each}

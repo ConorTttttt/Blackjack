@@ -31,7 +31,11 @@ import {
 const games = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(GAMES);
 const happ = resolve(import.meta.dirname, "../../holochain/workdir/blackjack.happ");
 const root = mkdtempSync(join(tmpdir(), "bj-smoke-"));
-const sandbox = spawn("hc", ["sandbox", "--piped", "generate", "--in-process-lair", "--root", root, "--run", "0", happ], {
+// By default the players find each other through a public server, which
+// BOOTSTRAP_URL replaces: a `kitsune2-bootstrap-srv` also works without the internet.
+const server = process.env.BOOTSTRAP_URL;
+const network = server ? ["network", "--bootstrap", server, "quic", server] : [];
+const sandbox = spawn("hc", ["sandbox", "--piped", "generate", "--in-process-lair", "--root", root, "--run", "0", happ, ...network], {
   stdio: ["pipe", "pipe", "pipe"],
   detached: true,
 });

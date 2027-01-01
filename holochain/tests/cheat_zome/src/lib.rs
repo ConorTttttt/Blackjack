@@ -126,12 +126,8 @@ pub fn my_secret(_: ()) -> ExternResult<[u8; 32]> {
 pub fn stranger_verdict(good: ActionHash) -> ExternResult<ValidateCallbackResult> {
     let mut record = get(good, GetOptions::network())?
         .ok_or_else(|| wasm_error!(WasmErrorInner::Guest("no template".into())))?;
-    let Action::Create(mut create) = record.action().clone() else {
-        return Err(wasm_error!(WasmErrorInner::Guest("not a create".into())));
-    };
-    create.author = AgentPubKey::from_raw_32(vec![0xdb; 32]);
-    record.signed_action.hashed.content = Action::Create(create);
-    table_integrity::validate(Op::StoreRecord(StoreRecord { record }))
+    record.signed_action.hashed.content.header.author = AgentPubKey::from_raw_32(vec![0xdb; 32]);
+    table_integrity::validate(Op::CreateRecord(CreateRecord { record }))
 }
 
 #[hdk_extern]
@@ -178,7 +174,7 @@ pub fn raw_reveal_disguised_as_commit(r: ShoeReveal) -> ExternResult<ActionHash>
 }
 
 /// What `validate` says about a forged commit when it arrives as each of the
-/// two ops an entry is published as: (`StoreEntry`, `StoreRecord`). The author
+/// two ops an entry is published as: (`CreateEntry`, `CreateRecord`). The author
 /// of a forgery skips its own checks, so both authorities must refuse it.
 #[hdk_extern]
 pub fn forged_commit_verdicts(good: ActionHash) -> ExternResult<(bool, bool)> {
@@ -190,19 +186,20 @@ pub fn forged_commit_verdicts(good: ActionHash) -> ExternResult<(bool, bool)> {
         deck_count: 51,
     };
     let entry = Entry::try_from(forged)?;
-    let Action::Create(mut create) = record.action().clone() else {
+    let mut action = record.action().clone();
+    let ActionData::Create(create) = &mut action.data else {
         return Err(wasm_error!(WasmErrorInner::Guest("not a create".into())));
     };
     create.entry_hash = hash_entry(entry.clone())?;
-    record.signed_action.hashed.content = Action::Create(create.clone());
+    record.signed_action.hashed.content = action.clone();
     record.entry = RecordEntry::Present(entry.clone());
 
     let signature = record.signed_action.signature.clone();
-    let store_entry = Op::StoreEntry(StoreEntry {
+    let store_entry = Op::CreateEntry(CreateEntry {
         action: SignedHashed {
             hashed: HoloHashed {
-                hash: hash_action(record.action().clone())?,
-                content: EntryCreationAction::Create(create),
+                hash: hash_action(action.clone())?,
+                content: action,
             },
             signature,
         },
@@ -216,7 +213,7 @@ pub fn forged_commit_verdicts(good: ActionHash) -> ExternResult<(bool, bool)> {
     };
     Ok((
         refused(store_entry)?,
-        refused(Op::StoreRecord(StoreRecord { record }))?,
+        refused(Op::CreateRecord(CreateRecord { record }))?,
     ))
 }
 
@@ -226,4 +223,12 @@ pub fn hand_deadline(ev: Evidence) -> ExternResult<Timestamp> {
     let seats = seats()?.ok_or_else(|| wasm_error!(WasmErrorInner::Guest("lobby".into())))?;
     let w = weigh(&started_round(&ev.start)?, &ev)?;
     Ok(player_deadline(&seats, w.hand_last[0]))
+}
+
+/// The links that put offers on the lobby's list.
+#[hdk_extern]
+pub fn offer_links(_: ()) -> ExternResult<Vec<ActionHash>> {
+    let query = LinkQuery::try_new(lobby_anchor()?, LinkTypes::LobbyToOffer)?;
+    let links = get_links(query, GetStrategy::Local)?;
+    Ok(links.into_iter().map(|l| l.create_link_hash).collect())
 }

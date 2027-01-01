@@ -101,12 +101,8 @@ pub fn my_shares((deck, positions): (ActionHash, Vec<usize>)) -> ExternResult<Ve
 pub fn stranger_verdict(good: ActionHash) -> ExternResult<ValidateCallbackResult> {
     let mut record = get(good, GetOptions::network())?
         .ok_or_else(|| wasm_error!(WasmErrorInner::Guest("no template".into())))?;
-    let Action::Create(mut create) = record.action().clone() else {
-        return Err(wasm_error!(WasmErrorInner::Guest("not a create".into())));
-    };
-    create.author = AgentPubKey::from_raw_32(vec![0xdb; 32]);
-    record.signed_action.hashed.content = Action::Create(create);
-    holdem_integrity::validate(Op::StoreRecord(StoreRecord { record }))
+    record.signed_action.hashed.content.header.author = AgentPubKey::from_raw_32(vec![0xdb; 32]);
+    holdem_integrity::validate(Op::CreateRecord(CreateRecord { record }))
 }
 
 /// A proper key for a hand, whether or not it is time for one.

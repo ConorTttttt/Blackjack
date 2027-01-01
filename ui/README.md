@@ -21,6 +21,7 @@ src/
     theme.svelte.ts          localStorage, dark by default, header toggle
     hash.ts                  shortHash + copy (§5.2)
     types.ts                 wire types mirroring the coordinator zomes
+    party.svelte.ts          the party in Game Hub: its connection and its names
     matchmaking.mjs          the games on offer, finding a table, running a house
     client.svelte.ts         AppWebsocket wrapper: typed zome calls, debounced
                              signal -> refresh, peer poll, IncompleteCommit retry
@@ -28,8 +29,8 @@ src/
 
 ## Versions
 
-`@holochain/client ^0.20.8` (the 0.20 line speaks the Holochain **0.6.x** admin/app
-API — the `holochain/` tree targets 0.6.3). Svelte 5, Vite 6.
+`@holochain/client ^0.21.1` (the 0.21 line speaks the Holochain **0.7.x** admin/app
+API — the `holochain/` tree targets 0.7.2). Svelte 5, Vite 6.
 
 ## Dev
 
@@ -87,6 +88,17 @@ real cross-table balance is the casino ledger, not built yet).
 
 `npm run smoke` plays two rounds of each game with two players and the real house bot
 against a throwaway conductor, and checks that every table is closed afterwards (run it inside the `holochain/` nix shell). Name games to play only those: `npm run smoke -- baccarat`.
+
+## In Game Hub
+
+[Game Hub](https://github.com/ConorTttttt/Game_Hub) installs the webhapp in a party, which has a
+network of its own. `lib/party.svelte.ts` connects through its API, and the app then differs in
+this:
+
+- Players go by the names they have in the party.
+- The public lobby is the party, so there are no codes. The lobby shows who is dealing or wants
+  to play, and whoever opened the table says when it starts (`hold` in `matchmaking.mjs`).
+- No computer deals: one player picks a game and **Deal for the party**. Hold'em needs no dealer.
 
 Headless dealer (CI / the Electron main process in Phase E):
 

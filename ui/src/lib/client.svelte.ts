@@ -17,6 +17,7 @@ import {
 import {
   CODE_LENGTH,
   GAMES,
+  MAX_PLAYERS,
   caller,
   closeCell,
   closeOldLobbies,
@@ -28,11 +29,14 @@ import {
   gameOfView,
   leaveOldSeats,
   leaveSeat,
+  offersAround,
   openLobby,
   owesSeed,
   openTable,
   takeTurns,
+  type Offer,
 } from "./matchmaking.mjs";
+import { party } from "./party.svelte";
 import type {
   ActKind,
   CoupView,
@@ -55,6 +59,9 @@ export function newCode(game: GameId): string {
   const bytes = crypto.getRandomValues(new Uint8Array(CODE_LENGTH));
   return GAMES[game].code + Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
 }
+/** Where we sit, kept for when the party opens the app again. */
+const SEAT = "bj:seat";
+
 function normCode(c: string): string {
   return c.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, CODE_LENGTH + 1);
 }
@@ -85,9 +92,14 @@ export class Table {
   /** the clone we are seated at (`"table.N"`), or null while in the lobby */
   cell = $state<string | null>(null);
   /** set while waiting for a seat; `code` for a private game */
-  searching = $state<{ code: string | null; hosting?: { size: number; waiting: number } } | null>(
-    null,
-  );
+  searching = $state<{
+    code: string | null;
+    hosting?: { size: number; waiting: number };
+    /** whose table we have asked to join */
+    asked?: Uint8Array | null;
+  } | null>(null);
+  /** in a party: the tables the others have open */
+  offers = $state<Offer[]>([]);
   /** open the table we are gathering players for, full or not */
   startNow = $state(false);
 
@@ -127,7 +139,7 @@ export class Table {
   }
 
   static async connect(): Promise<Table> {
-    const client = await AppWebsocket.connect();
+    const client = (await party.connect()) ?? (await AppWebsocket.connect());
     const t = new Table(client);
     try {
       const info = await client.appInfo();
@@ -143,7 +155,7 @@ export class Table {
 
     // ?table=<clone id> -> back to our seat after a reload
     const params = new URLSearchParams(location.search);
-    const seat = params.get("table");
+    const seat = params.get("table") ?? (party.here ? localStorage.getItem(SEAT) : null);
     const join = params.get("join");
     // Before anything reopens one of them.
     await closeOldLobbies(client).catch(() => {});
@@ -165,6 +177,7 @@ export class Table {
     // of the entry it is about, so poll `get_round` on a timer as well.
     t.pollView();
     t.watchDealer();
+    if (party.here) t.watchOffers();
     await t.refresh();
     void t.refreshHistory();
     return t;
@@ -174,13 +187,16 @@ export class Table {
 
   /**
    * Wait for a seat: at a friend's table given its `code`, else at any. In a game
-   * without a dealer, `size` opens the table with that `code` ourselves.
+   * without a dealer, `size` opens the table with that `code` ourselves. In a party,
+   * whoever opens a table says when it starts.
    */
   async find(game: GameId, code: string | null = null, size?: number) {
     this.game = game;
     const search = ++this.#search;
     const cancelled = () => search !== this.#search;
-    const hosting = size ? { size, waiting: 0 } : undefined;
+    const hold = party.here && !code;
+    const hosting =
+      size || (hold && GAMES[game].peers) ? { size: size ?? MAX_PLAYERS + 1, waiting: 0 } : undefined;
     this.searching = { code, hosting };
     this.startNow = false;
     this.lastError = null;
@@ -193,6 +209,10 @@ export class Table {
         me: this.myPubKeyB64,
         code,
         cancelled,
+        hold,
+        onAsked: (by: Uint8Array | null) => {
+          if (this.searching && !cancelled()) this.searching.asked = by;
+        },
       };
       const gather = GAMES[game].peers && (hosting || !code);
       const spec = await (gather
@@ -201,6 +221,7 @@ export class Table {
             size,
             startNow: () => this.startNow,
             onWaiting: (waiting) => {
+              if (waiting === 0 && !cancelled()) this.startNow = false;
               if (this.searching?.hosting && !cancelled()) this.searching.hosting.waiting = waiting;
             },
           })
@@ -259,6 +280,10 @@ export class Table {
     url.searchParams.delete("join");
     if (value) url.searchParams.set(key, value);
     history.replaceState(null, "", url);
+    if (!party.here || key !== "table") return;
+    // The party opens the app at the same address every time.
+    if (value) localStorage.setItem(SEAT, value);
+    else localStorage.removeItem(SEAT);
   }
 
   /** Join a private game by its code. */
@@ -292,6 +317,17 @@ export class Table {
       setTimeout(tick, 1500);
     };
     setTimeout(tick, 1500);
+  }
+
+  /** See who in the party has a table open, while we have none. */
+  private watchOffers() {
+    const tick = async () => {
+      if (!this.cell && !this.searching) {
+        this.offers = await offersAround(this.client).catch(() => this.offers);
+      }
+      setTimeout(tick, 3000);
+    };
+    void tick();
   }
 
   /** Ask after the dealer every few seconds; two misses in a row count as gone. */

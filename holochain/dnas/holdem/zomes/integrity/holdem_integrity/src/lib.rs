@@ -841,7 +841,7 @@ pub fn validate(op: Op) -> ExternResult<ValidateCallbackResult> {
 }
 
 fn validate_op(op: Op) -> ExternResult<ValidateCallbackResult> {
-    const APPEND_ONLY: &str = "entries and links are append-only";
+    const APPEND_ONLY: &str = "entries are append-only";
     let seats = seats()?;
     if let Some(s) = &seats {
         if !s.seated(op.author()) {
@@ -851,50 +851,50 @@ fn validate_op(op: Op) -> ExternResult<ValidateCallbackResult> {
     match op.flattened::<EntryTypes, LinkTypes>()? {
         // Every entry reaches the DHT as two ops held by different authorities.
         // `must_get_valid_record` asks the *record* authority, so checking only
-        // `StoreEntry` would let a forged entry count as valid evidence.
-        FlatOp::StoreEntry(OpEntry::CreateEntry { app_entry, action })
-        | FlatOp::StoreRecord(OpRecord::CreateEntry { app_entry, action }) => {
+        // `CreateEntry` would let a forged entry count as valid evidence.
+        FlatOp::CreateEntry(OpEntry::CreateEntry { app_entry, action })
+        | FlatOp::CreateRecord(OpRecord::CreateEntry { app_entry, action }) => {
             validate_entry(app_entry, action, seats)
         }
-        FlatOp::RegisterCreateLink {
-            base_address,
-            target_address,
-            link_type,
-            action,
-            ..
+        FlatOp::Link(OpLink::CreateLink { link_type, action })
+        | FlatOp::CreateRecord(OpRecord::CreateLink { link_type, action }) => {
+            validate_link(link_type, action)
         }
-        | FlatOp::StoreRecord(OpRecord::CreateLink {
-            base_address,
-            target_address,
-            link_type,
-            action,
-            ..
-        }) => validate_link(link_type, base_address, target_address, action),
-        FlatOp::StoreEntry(OpEntry::UpdateEntry { .. })
-        | FlatOp::StoreRecord(
+        FlatOp::CreateEntry(OpEntry::UpdateEntry { .. })
+        | FlatOp::CreateRecord(
             OpRecord::UpdateEntry { .. }
             | OpRecord::UpdatePrivateEntry { .. }
-            | OpRecord::DeleteEntry { .. }
-            | OpRecord::DeleteLink { .. },
+            | OpRecord::DeleteEntry { .. },
         )
-        | FlatOp::RegisterDeleteLink { .. }
-        | FlatOp::RegisterDelete(_) => invalid(APPEND_ONLY),
+        | FlatOp::Delete(_) => invalid(APPEND_ONLY),
+        FlatOp::Link(OpLink::DeleteLink { action, .. })
+        | FlatOp::CreateRecord(OpRecord::DeleteLink { action, .. }) => validate_unlink(action),
         _ => valid(),
+    }
+}
+
+/// A table forgets nothing. In the lobby, whoever posted an offer may take it off the list.
+fn validate_unlink(action: TypedAction<DeleteLinkData>) -> ExternResult<ValidateCallbackResult> {
+    let link = must_get_action(action.link_add_address.clone())?;
+    let ActionData::CreateLink(data) = &link.action().data else {
+        return invalid("that is not a link");
+    };
+    match LinkTypes::from_type(data.zome_index, data.link_type)? {
+        Some(LinkTypes::LobbyToOffer) if link.action().author() == action.author() => valid(),
+        _ => invalid("links are append-only, but for your own offers"),
     }
 }
 
 /// An agent may only index its own entries, and only where they belong.
 fn validate_link(
     link_type: LinkTypes,
-    base: AnyLinkableHash,
-    target: AnyLinkableHash,
-    action: CreateLink,
+    action: TypedAction<CreateLinkData>,
 ) -> ExternResult<ValidateCallbackResult> {
-    let Some(target) = target.into_action_hash() else {
+    let Some(target) = action.target_address.clone().into_action_hash() else {
         return invalid("links must point at an action");
     };
     let record = must_get_valid_record(target)?;
-    if *record.action().author() != action.author {
+    if *record.action().author() != *action.author() {
         return invalid("only an entry's author may link it");
     }
     let home = match (link_type, game_entry(&record)) {
@@ -907,7 +907,7 @@ fn validate_link(
         (LinkTypes::OfferToReply, Some(EntryTypes::Match(e))) => e.offer.into(),
         _ => return invalid("this kind of link cannot point at that entry"),
     };
-    if home != base {
+    if home != action.base_address {
         return invalid("entry is linked in the wrong place");
     }
     valid()
@@ -931,7 +931,7 @@ macro_rules! require {
 
 fn validate_entry(
     entry: EntryTypes,
-    action: Create,
+    action: TypedAction<CreateData>,
     seats: Option<Seats>,
 ) -> ExternResult<ValidateCallbackResult> {
     let in_lobby = matches!(
@@ -948,7 +948,7 @@ fn validate_entry(
 
 fn validate_lobby_entry(
     entry: EntryTypes,
-    action: Create,
+    action: TypedAction<CreateData>,
 ) -> ExternResult<ValidateCallbackResult> {
     match entry {
         EntryTypes::Offer(o) => {
@@ -960,11 +960,11 @@ fn validate_lobby_entry(
         }
         EntryTypes::Accept(a) => {
             let offer = fact::<Offer>(&a.offer)?;
-            require!(offer.author != action.author, "you cannot accept your own offer");
+            require!(offer.author != *action.author(), "you cannot accept your own offer");
         }
         EntryTypes::Match(m) => {
             let offer = fact::<Offer>(&m.offer)?;
-            require!(offer.author == action.author, "only the offer's author seats players");
+            require!(offer.author == *action.author(), "only the offer's author seats players");
             require!(
                 (1..=offer.entry.max_players as usize).contains(&m.accepts.len()),
                 "wrong number of players for this offer"
@@ -984,10 +984,10 @@ fn validate_lobby_entry(
 
 fn validate_table_entry(
     entry: EntryTypes,
-    action: Create,
+    action: TypedAction<CreateData>,
     seats: Seats,
 ) -> ExternResult<ValidateCallbackResult> {
-    let me = &action.author;
+    let me = action.author();
     /// The hand at `point`, with my place in it.
     fn mine(point: &Point, round: u32, me: &AgentPubKey, seats: &Seats) -> ExternResult<(Play, usize)> {
         let play = replay(point, seats)?;
@@ -1077,7 +1077,7 @@ fn validate_table_entry(
         EntryTypes::Move(m) => {
             let (mut play, who) = mine(&m.at, m.round, me, &seats)?;
             require!(play.check_shares(who, &play.owed_with(m.action), &m.shares)?, BAD_SHARE);
-            play.act(who, &m, action.timestamp)?;
+            play.act(who, &m, action.timestamp())?;
         }
 
         EntryTypes::Show(s) => {
@@ -1095,7 +1095,7 @@ fn validate_table_entry(
             require!(end.open.round == e.round, "that is a different hand");
             require!(end.open.stacks_after(&end.net) == e.stacks, "the chips do not add up");
             require!(
-                end.not_before.map_or(true, |due| action.timestamp >= due),
+                end.not_before.map_or(true, |due| action.timestamp() >= due),
                 "they still have time"
             );
         }

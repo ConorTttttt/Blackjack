@@ -5,7 +5,7 @@
   import DealerAway from "./DealerAway.svelte";
   import Felt from "./Felt.svelte";
   import type { Table } from "../lib/client.svelte";
-  import { shortHash } from "../lib/hash";
+  import { party } from "../lib/party.svelte";
   import {
     COUP_OUTCOME_TEXT,
     sideText,
@@ -143,7 +143,7 @@
   <div class="seats">
     {#each v?.seats ?? [] as s, i (i)}
       <div class="seat" class:me={i === v?.my_seat} class:out={s.bet == null}>
-        <strong>{i === v?.my_seat ? "You" : shortHash(s.player)}</strong>
+        <strong>{i === v?.my_seat ? "You" : party.nameOf(s.player)}</strong>
         <span class="note">
           {seatNote(s)}
           {#if over && s.delta != null}{@render delta(s.delta)}{/if}
@@ -179,7 +179,8 @@
       {:else}
         <span class="note">You sat this round out.</span>
       {/if}
-      <button class="play next" type="button" onclick={() => table.nextRound()}>Next round</button>
+      <button class="ghost next" type="button" onclick={() => table.leaveTable()}>Leave table</button>
+      <button class="play" type="button" onclick={() => table.nextRound()}>Next round</button>
     </div>
   {:else if v?.can_claim}
     <div class="row wrap">

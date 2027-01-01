@@ -211,3 +211,23 @@ async fn peers_refuse_forgeries_strangers_and_misplaced_links() {
     let link = t.cheat(1, "raw_link", (ROUND, bet)).await.unwrap();
     refused(t.cheat(1, "raw_unlink", link).await, "append-only");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_its_author_takes_an_offer_off_the_list() {
+    let lobby = Table::lobby(CHEAT_DNA, 2).await;
+    let listed = |i| lobby.call::<_, Vec<serde::de::IgnoredAny>>(i, "open_offers", 300u32);
+    let offer = Offer { max_players: 1, move_timeout_secs: 600 };
+    let offer: ActionHash = lobby.call(DEALER, "post_offer", offer).await.unwrap();
+    lobby.sync().await;
+
+    let _: () = lobby.call(1, "withdraw_offer", &offer).await.unwrap();
+    let links: Vec<ActionHash> = lobby.peek(1, "offer_links", ()).await;
+    refused(lobby.cheat(1, "raw_unlink", links[0].clone()).await, "append-only");
+    assert_eq!(listed(1).await.unwrap().len(), 1, "still on offer");
+
+    for _ in 0..2 {
+        let _: () = lobby.call(DEALER, "withdraw_offer", &offer).await.unwrap();
+    }
+    lobby.sync().await;
+    assert_eq!(listed(1).await.unwrap().len(), 0);
+}

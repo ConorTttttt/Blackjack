@@ -70,7 +70,8 @@ ShoeCommit <- Bet (hidden seed) <- RoundOpen <- SeedReveal <- RoundStart
 Every rule is checked on **both** DHT ops an entry travels as (`StoreEntry` and
 `StoreRecord`); `must_get_valid_record` relies on the second. References are
 decoded by declared entry type, never by shape. Entries and links are
-append-only, and a link must be the entry author's own, in the entry's own place.
+append-only, and a link must be the entry author's own, in the entry's own place. The one
+exception is in the lobby: whoever posted an offer may take it off the list again.
 
 An entry counts once it is linked, and an author's links are dated in the order of
 their chain. Where an author publishes duplicates, the first one linked stands, and
@@ -276,10 +277,8 @@ deck, commitment and shuffle as they are.
 
 ## Build & test
 
-All commands run inside the Nix dev shell. `Cargo.lock` is vendored from the
-`holochain-0.6.3` release tag and must be kept — a fresh resolve pulls
-`sha1 0.11.0` / `digest 0.11.3`, which breaks `curve25519-dalek 5.0.0-pre.1`
-in the iroh transport stack. The pinned lock uses `digest 0.11.0-rc.3`.
+All commands run inside the Nix dev shell. `Cargo.lock` starts from the one of
+the `holochain-0.7.2` release tag. Keep it, so that the tests run the conductor as released.
 
 ```bash
 cd holochain

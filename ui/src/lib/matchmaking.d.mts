@@ -16,6 +16,8 @@ export function leaveSeat(client: AppClient, cell: string, round: number): Promi
 export function closeOldLobbies(client: AppClient): Promise<void>;
 export function leaveOldSeats(client: AppClient, keep?: string | null): Promise<void>;
 export function dealerOnline(client: AppClient, cell: string): Promise<boolean>;
+export type Offer = { game: GameId; by: Uint8Array };
+export function offersAround(client: AppClient): Promise<Offer[]>;
 export function openLobby(client: AppClient, code: string | null, game?: GameId): Promise<string>;
 export function openTable(client: AppClient, spec: TableSpec, lookedFor?: GameId): Promise<string>;
 export function takeTurns(call: Call, round: number, dealMeIn: boolean): Promise<boolean>;
@@ -24,8 +26,10 @@ export function gatherPeers(o: {
   me: string;
   code?: string | null;
   size?: number;
+  hold?: boolean;
   startNow?: () => boolean;
   onWaiting?: (n: number) => void;
+  onAsked?: (by: Uint8Array | null) => void;
   cancelled?: () => boolean;
 }): Promise<TableSpec | null>;
 export function currentRound(call: Call): Promise<number>;
@@ -34,6 +38,8 @@ export function findTable(o: {
   me: string;
   code?: string | null;
   game?: GameId;
+  hold?: boolean;
+  onAsked?: (by: Uint8Array | null) => void;
   cancelled?: () => boolean;
 }): Promise<TableSpec | null>;
 export function runHouse(o: {
@@ -41,6 +47,7 @@ export function runHouse(o: {
   game?: GameId;
   code?: string | null;
   size?: number;
+  hold?: boolean;
   startNow?: () => boolean;
   onWaiting?: (n: number) => void;
   log?: (line: string) => void;

@@ -271,6 +271,17 @@ export const dealerOnline = async (client, cell) =>
     payload: null,
   });
 
+/** Every public offer in the lobby that is not ours: which game, and whose. */
+export async function offersAround(client) {
+  const found = [];
+  for (const role of roles) {
+    const offers = await caller(client, role)("open_offers", PUBLIC_OFFER_SECS);
+    const only = Object.keys(GAMES).find((g) => GAMES[g].role === role);
+    for (const o of offers) if (!o.mine) found.push({ game: o.game ?? only, by: o.by });
+  }
+  return found;
+}
+
 /** The lobby to meet in: private for a shared code, public without one. */
 export const openLobby = (client, code, game = "blackjack") => {
   const { role } = GAMES[game];
@@ -297,6 +308,10 @@ export async function currentRound(call) {
   return round;
 }
 
+/** Whether an offer we answered is still on the list. */
+const stillOpen = async (call, offer) =>
+  (await call("open_offers", PUBLIC_OFFER_SECS)).some((o) => id(o.hash) === id(offer));
+
 /**
  * As a player: ask for a seat at each table on offer until one deals us in.
  * Resolves to its spec, or null if cancelled.
@@ -305,8 +320,19 @@ export async function currentRound(call) {
  * @param me    our agent key, `uhCAk…`
  * @param code  set in a private lobby, where we wait as long as it takes
  * @param game  what we want to play; a lobby may carry offers for several games
+ * @param hold  the players know each other, as in a party: the dealer says when to
+ *              start, so wait for as long as the offer stands
+ * @param onAsked  told whose table we have asked to join, or null if that is off
  */
-export async function findTable({ call, me, code = null, game = "blackjack", cancelled = () => false }) {
+export async function findTable({
+  call,
+  me,
+  code = null,
+  game = "blackjack",
+  hold = false,
+  onAsked = () => {},
+  cancelled = () => false,
+}) {
   const tried = new Set();
   let asked = null;
   let askedAt = 0;
@@ -315,7 +341,13 @@ export async function findTable({ call, me, code = null, game = "blackjack", can
       const spec = await call("table_for_offer", asked);
       if (spec?.properties.players.includes(me)) return spec;
       // It opened without us, or its dealer has gone quiet: try another.
-      if (spec || (!code && Date.now() - askedAt > SEAT_WAIT_MS)) asked = null;
+      const gone = hold
+        ? !(await stillOpen(call, asked))
+        : !code && Date.now() - askedAt > SEAT_WAIT_MS;
+      if (spec || gone) {
+        asked = null;
+        onAsked(null);
+      }
     } else {
       const offers = await call("open_offers", code ? PRIVATE_OFFER_SECS : PUBLIC_OFFER_SECS);
       const offer = offers.find(
@@ -326,6 +358,7 @@ export async function findTable({ call, me, code = null, game = "blackjack", can
         await call("accept_offer", offer.hash);
         asked = offer.hash;
         askedAt = Date.now();
+        onAsked(offer.by);
       }
     }
     await sleep(POLL_MS);
@@ -338,6 +371,7 @@ export async function findTable({ call, me, code = null, game = "blackjack", can
  * somebody else's. With a `code`, the one with `size` (players in all) opens the
  * table and the others use `findTable`. Without, everybody both offers a table
  * and looks at the others' offers, and the one whose offer sorts first stays put.
+ * With `hold`, that one also says when to start (see `findTable`).
  * Resolves to the table's spec, or null if cancelled.
  */
 export async function gatherPeers({
@@ -345,8 +379,10 @@ export async function gatherPeers({
   me,
   code = null,
   size = MAX_PLAYERS + 1,
+  hold = false,
   startNow = () => false,
   onWaiting = () => {},
+  onAsked = () => {},
   cancelled = () => false,
 }) {
   const tried = new Set();
@@ -359,8 +395,13 @@ export async function gatherPeers({
     if (asked) {
       const spec = await call("table_for_offer", asked);
       if (spec?.properties.players.includes(me)) return spec;
-      if (spec || Date.now() - askedAt > SEAT_WAIT_MS) asked = null;
-      else {
+      const gone = hold
+        ? !(await stillOpen(call, asked))
+        : Date.now() - askedAt > SEAT_WAIT_MS;
+      if (spec || gone) {
+        asked = null;
+        onAsked(null);
+      } else {
         await sleep(POLL_MS);
         continue;
       }
@@ -377,14 +418,19 @@ export async function gatherPeers({
       );
       if (better) {
         tried.add(id(better.hash));
+        if (offer) await call("withdraw_offer", offer);
+        offer = null;
         await call("accept_offer", better.hash);
         asked = better.hash;
         askedAt = Date.now();
+        onAsked(better.by);
         continue;
       }
     }
     const stale = !code && Date.now() - postedAt > (PUBLIC_OFFER_SECS - 60) * 1000;
-    if (!offer || (stale && waiting === 0)) {
+    // Whoever waits on a stale offer that is being held finds the new one.
+    if (!offer || (stale && (waiting === 0 || hold))) {
+      if (offer) await call("withdraw_offer", offer);
       offer = await call("post_offer", {
         max_players: size - 1,
         move_timeout_secs: MOVE_TIMEOUT_SECS,
@@ -394,13 +440,14 @@ export async function gatherPeers({
     } else if (waiting > 0) {
       firstAt ||= Date.now();
       const full = waiting >= size - 1;
-      if (full || startNow() || (!code && Date.now() - firstAt > FILL_MS)) {
+      if (full || startNow() || (!code && !hold && Date.now() - firstAt > FILL_MS)) {
         const spec = await call("open_table", offer);
         if (spec) return spec;
       }
     }
     await sleep(POLL_MS);
   }
+  if (offer) await call("withdraw_offer", offer);
   return null;
 }
 
@@ -425,6 +472,9 @@ async function tend(table, log) {
  * round would mean paying every bet in it. One that nobody bets at for `idleMs`
  * is closed.
  *
+ * With `hold`, a table opens when it is full or `startNow()` says so, and the next
+ * one is then on offer.
+ *
  * One call deals one `game`; run several side by side to offer more.
  *
  * Outside a launcher nothing signs zome calls for us, so a Node host must pass
@@ -435,6 +485,7 @@ export async function runHouse({
   game = "blackjack",
   code = null,
   size = MAX_PLAYERS,
+  hold = false,
   startNow = () => false,
   onWaiting = () => {},
   log = () => {},
@@ -493,7 +544,8 @@ export async function runHouse({
     const stale = !code && Date.now() - postedAt > (PUBLIC_OFFER_SECS - 60) * 1000;
     const waiting = offer ? await lobby("players_waiting", offer) : 0;
     onWaiting(waiting);
-    if (!offer || (stale && waiting === 0)) {
+    if (!offer || (stale && (waiting === 0 || hold))) {
+      if (offer) await lobby("withdraw_offer", offer);
       offer = await lobby("post_offer", {
         ...(role === "coup" && { game }),
         max_players: size,
@@ -505,7 +557,7 @@ export async function runHouse({
     }
     if (waiting === 0) return;
     firstAt ||= Date.now();
-    const ready = waiting >= size || startNow() || (!code && Date.now() - firstAt > FILL_MS);
+    const ready = waiting >= size || startNow() || (!code && !hold && Date.now() - firstAt > FILL_MS);
     if (!ready) return;
     const spec = await lobby("open_table", offer);
     if (!spec) return;
@@ -563,6 +615,7 @@ export async function runHouse({
     }
   } finally {
     unsubscribe();
+    if (offer) await lobby("withdraw_offer", offer).catch(() => {});
     for (const t of tables) taken.delete(t.cell);
   }
 }
