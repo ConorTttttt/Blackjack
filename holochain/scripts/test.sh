@@ -14,7 +14,7 @@ for dna in dnas/table/workdir dnas/coup/workdir dnas/holdem/workdir \
   hc dna pack "$dna"
 done
 
-cargo test -p blackjack-core -p coup-core -p holdem-core
+cargo test -p blackjack-core -p coup-core -p holdem-core -p practice
 
 # Each test runs two or three conductors, so: groups side by side, one test at a time in
 # each. Set JOBS=1 to run the groups one after another on a small machine.

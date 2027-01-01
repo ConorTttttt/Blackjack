@@ -74,7 +74,7 @@
   }
 
   let deciding = $derived(
-    v?.phase === "deciding" && me?.cards != null && me.played == null && now < (v.decide_by ?? 0),
+    v?.phase === "deciding" && me?.cards != null && me.played == null && (v.decide_by == null || now < v.decide_by),
   );
 
   let hint = $derived.by(() => {
@@ -131,7 +131,7 @@
     >
       {hint}
     </span>
-    {#if over && v?.coup}
+    {#if over && v?.coup && !table.practising}
       <span class="pill ok" title="Everyone set the shuffle; the full deck was revealed and audited">
         ✓ provably fair
       </span>

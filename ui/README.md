@@ -98,7 +98,16 @@ this:
 - Players go by the names they have in the party.
 - The public lobby is the party, so there are no codes. The lobby shows who is dealing or wants
   to play, and whoever opened the table says when it starts (`hold` in `matchmaking.mjs`).
-- No computer deals: one player picks a game and **Deal for the party**. Hold'em needs no dealer.
+- At a table with others no computer deals: one player picks a game and **Deal for the party**.
+  Hold'em needs no dealer.
+
+## Practice alone
+
+Every game but Hold'em can be played alone against a computer dealer, also in a plain web page with
+no Holochain at all. `holochain/crates/practice` deals by the same rules as the zomes and answers
+the same calls. It runs in the page as `lib/practice.wasm`, which is checked in: run
+`holochain/scripts/build-practice.sh` after changing the rules. Nothing is kept: every practice
+table starts afresh.
 
 Headless dealer (CI / the Electron main process in Phase E):
 

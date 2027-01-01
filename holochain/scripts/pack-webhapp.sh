@@ -18,6 +18,9 @@ hc dna pack dnas/coup/workdir
 hc dna pack dnas/holdem/workdir
 hc app pack workdir --recursive
 
+echo "› build the practice dealer"
+./scripts/build-practice.sh
+
 echo "› build + zip the UI"
 ( cd "$ROOT/ui" && npm ci --silent && npm run package )
 
