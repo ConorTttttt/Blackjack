@@ -23,9 +23,9 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
-hdi = "=0.7.3"
-hdk = "=0.6.3"
-holochain = { version = "=0.6.3", default-features = false, features = ["sweettest", "wasmer_sys", "transport-iroh"] }
+hdi = "=0.8.2"
+hdk = "=0.7.2"
+holochain = { version = "=0.7.2", default-features = false, features = ["sweettest", "wasmer-sys-cranelift"] }
 holochain_serialized_bytes = "=0.0.57"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
@@ -49,3 +49,29 @@ opt-level = 3
 
 [profile.release.package.curve25519-dalek]
 opt-level = 3
+
+# Every test conductor compiles the zomes. Built for size and with its internal checks,
+# the compiler takes longer than the 30 seconds Holochain allows a cell to start.
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.cranelift-entity]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.regalloc2]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.wasmer-compiler]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.wasmer-compiler-cranelift]
+opt-level = 3
+debug-assertions = false

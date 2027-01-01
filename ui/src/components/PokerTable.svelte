@@ -6,7 +6,8 @@
   import PlayingCard from "./PlayingCard.svelte";
   import SpotChips from "./SpotChips.svelte";
   import type { Table } from "../lib/client.svelte";
-  import { shortHash } from "../lib/hash";
+  import { toB64 } from "../lib/hash";
+  import { party } from "../lib/party.svelte";
   import { onSpot, Purse } from "../lib/purse.svelte";
   import { POKER_HAND_TEXT, RANKS, sideText, type Card, type CoupSeatView, type Side } from "../lib/types";
 
@@ -118,10 +119,10 @@
     </div>
     {#if others.some((s) => s.cards)}
       <div class="others">
-        {#each others.filter((s) => s.cards) as s (shortHash(s.player))}
+        {#each others.filter((s) => s.cards) as s (toB64(s.player))}
           <div class="hand small" class:folded={s.played === false}>
             {@render hand(s.cards)}
-            <span class="tag">{shortHash(s.player)} · {handName(s)}</span>
+            <span class="tag">{party.nameOf(s.player)} · {handName(s)}</span>
           </div>
         {/each}
       </div>

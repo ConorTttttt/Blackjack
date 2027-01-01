@@ -1,6 +1,7 @@
 <script lang="ts">
   import Chip from "./Chip.svelte";
   import AgentBadge from "./AgentBadge.svelte";
+  import { party } from "../lib/party.svelte";
   import { theme } from "../lib/theme.svelte";
   import { GAMES } from "../lib/matchmaking.mjs";
   import type { Table } from "../lib/client.svelte";
@@ -29,7 +30,7 @@
 <header class="app-header">
   <div class="zone left">
     <span class="dot" class:offline={!table}></span>
-    <strong>{table?.cell ? GAMES[table.game].name : "Casino"}</strong>
+    <strong>{table?.cell ? GAMES[table.game].name : "Card Games"}</strong>
     {#if context}<span class="pill accent">{context}</span>{/if}
   </div>
 
@@ -58,7 +59,11 @@
       {theme.current === "dark" ? "☀" : "☾"}
     </button>
     {#if table?.myPubKeyB64}
-      <AgentBadge pubkey={table.myPubKeyB64} self />
+      <AgentBadge
+        pubkey={table.myPubKeyB64}
+        self
+        label={party.here ? party.nameOf(table.myPubKeyB64, () => "you") : undefined}
+      />
     {/if}
     <!-- structural, not the screen's primary action -->
     <button class="new" type="button" aria-label="New table" onclick={onNew} disabled={!table}>

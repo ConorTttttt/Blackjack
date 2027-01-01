@@ -4,6 +4,7 @@
   import Wheel from "./Wheel.svelte";
   import { GAMES } from "../lib/matchmaking.mjs";
   import { copy } from "../lib/hash";
+  import { party } from "../lib/party.svelte";
   import type { Table } from "../lib/client.svelte";
   import type { Card, GameId } from "../lib/types";
 
@@ -49,7 +50,14 @@
     },
   ];
   let hosting = $derived(table.searching?.hosting);
+  let asked = $derived(table.searching?.asked);
   let copied = $state(false);
+
+  /** In a party: who has a table open for this game. */
+  function openBy(game: GameId): string | null {
+    const offer = table.offers.find((o) => o.game === game);
+    return offer ? party.nameOf(offer.by) : null;
+  }
 
   async function copyLink(code: string) {
     if (await copy(table.shareLink(code))) {
@@ -67,14 +75,23 @@
 <div class="empty-hero">
   {#if table.searching}
     <div class="lead">
-      {hosting
+      {asked
+        ? `At ${party.nameOf(asked)}'s ${GAMES[table.game].name} table`
+        : hosting
         ? `Waiting for players: ${hosting.waiting + 1} of ${hosting.size} here`
         : table.searching.code
         ? `Waiting for the ${GAMES[table.game].name} table to open`
         : `Looking for a ${GAMES[table.game].name} table`}
     </div>
     <div class="sub">
-      {#if hosting && table.searching.code}
+      {#if asked}
+        {party.nameOf(asked)} starts when everybody is there.
+      {:else if hosting && party.here}
+        Your party sees that you have a table open. Nobody can join after you start.
+      {:else if party.here}
+        Nobody is dealing yet. One of you has to: that player picks {GAMES[table.game].name} and
+        then "Deal for the party".
+      {:else if hosting && table.searching.code}
         Send them this code. The table opens by itself when everyone is in, and nobody can
         join after that.
         <div class="code">{table.searching.code}</div>
@@ -88,11 +105,13 @@
       {/if}
     </div>
     <div class="row">
-      {#if hosting && table.searching.code}
+      {#if hosting && !asked && (table.searching.code || party.here)}
         {@const code = table.searching.code}
-        <button type="button" onclick={() => copyLink(code)}>
-          {copied ? "Copied" : "Copy invite link"}
-        </button>
+        {#if code}
+          <button type="button" onclick={() => copyLink(code)}>
+            {copied ? "Copied" : "Copy invite link"}
+          </button>
+        {/if}
         <button
           class="primary"
           type="button"
@@ -109,6 +128,7 @@
     <div class="sub">Your own table, which nobody else can join once play starts.</div>
     <div class="tiles">
       {#each tiles as t (t.game)}
+        {@const host = openBy(t.game)}
         <button class="tile" type="button" data-felt={t.game} onclick={() => choose(t.game)}>
           <span class="fan" aria-hidden="true">
             {#if t.cards}
@@ -123,10 +143,13 @@
           </span>
           <strong>{GAMES[t.game].name}</strong>
           <span class="line">{t.line}</span>
+          {#if host}
+            <span class="pill ok">{host} {GAMES[t.game].peers ? "wants to play" : "is dealing"}</span>
+          {/if}
         </button>
       {/each}
     </div>
-    <button type="button" onclick={onBecomeHouse}>Run the house</button>
+    {#if !party.here}<button type="button" onclick={onBecomeHouse}>Run the house</button>{/if}
   {/if}
   {#if table.lastError}
     <div class="sub" style="color:var(--danger)">{table.lastError}</div>

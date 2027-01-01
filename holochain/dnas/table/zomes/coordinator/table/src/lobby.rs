@@ -13,6 +13,8 @@ const MAX_OFFERS_EACH: usize = 3;
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct OfferView {
     pub hash: ActionHash,
+    /// Who posted it.
+    pub by: AgentPubKey,
     pub max_players: u8,
     /// Players waiting so far.
     pub waiting: u8,
@@ -98,6 +100,7 @@ pub fn open_offers(max_age_secs: u32) -> ExternResult<Vec<OfferView>> {
         }
         out.push(OfferView {
             hash: r.action_address().clone(),
+            by: r.action().author().clone(),
             max_players: offer.max_players,
             waiting: accepts(r.action_address())?.len() as u8,
             move_timeout_secs: offer.move_timeout_secs,
@@ -106,6 +109,19 @@ pub fn open_offers(max_age_secs: u32) -> ExternResult<Vec<OfferView>> {
         });
     }
     Ok(out)
+}
+
+/// Take an offer of ours off the list, so that nobody waits on it. Safe to repeat.
+#[hdk_extern]
+pub fn withdraw_offer(offer: ActionHash) -> ExternResult<()> {
+    let me = agent_info()?.agent_initial_pubkey;
+    let query = LinkQuery::try_new(lobby_anchor()?, LinkTypes::LobbyToOffer)?.author(me);
+    for l in get_links(query, GetStrategy::Local)? {
+        if l.target.into_action_hash().as_ref() == Some(&offer) {
+            delete_link(l.create_link_hash, GetOptions::local())?;
+        }
+    }
+    Ok(())
 }
 
 #[hdk_extern]

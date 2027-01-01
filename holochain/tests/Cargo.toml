@@ -14,4 +14,4 @@ blackjack-core = { workspace = true }
 table_integrity = { workspace = true }
 tokio = { version = "1", features = ["full"] }
 serde = { workspace = true }
-serde_yaml = "0.9"
+yaml_serde = "0.10"

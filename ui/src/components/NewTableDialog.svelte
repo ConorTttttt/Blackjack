@@ -1,6 +1,7 @@
 <script lang="ts">
   import { newCode, type Table } from "../lib/client.svelte";
   import { GAMES, MAX_PLAYERS } from "../lib/matchmaking.mjs";
+  import { party } from "../lib/party.svelte";
   import type { GameId, HouseGame } from "../lib/types";
 
   let {
@@ -63,6 +64,13 @@
     find(code);
   }
 
+  function dealParty() {
+    table.leaveTable();
+    table.cancelSearch();
+    onDeal({ game });
+    el.close();
+  }
+
   function dealPrivate() {
     table.leaveTable();
     onDeal({ game, code: newCode(game), size });
@@ -92,6 +100,26 @@
     {/each}
   </div>
 
+  {#if party.here}
+    <div class="choices">
+      <button class="card choice" type="button" onclick={quickPlay}>
+        <strong>Play</strong>
+        <span class="sub">
+          {peers
+            ? "Sit down with everybody in your party who wants to play."
+            : "Take a seat at the table of whoever is dealing."}
+        </span>
+      </button>
+      {#if !peers}
+        <button class="card choice" type="button" onclick={dealParty}>
+          <strong>Deal for the party</strong>
+          <span class="sub">
+            Your app deals by fixed rules and the others play against it. You don't play yourself.
+          </span>
+        </button>
+      {/if}
+    </div>
+  {:else}
   <div class="choices">
     <button class="card choice" type="button" onclick={quickPlay}>
       <strong>Quick play</strong>
@@ -141,6 +169,7 @@
       </div>
     </div>
   </div>
+  {/if}
 </dialog>
 
 <style>

@@ -6,7 +6,7 @@
   import FeltText from "./FeltText.svelte";
   import Hand from "./Hand.svelte";
   import type { Table } from "../lib/client.svelte";
-  import { shortHash } from "../lib/hash";
+  import { party } from "../lib/party.svelte";
   import { OUTCOME_TEXT, type SeatView } from "../lib/types";
 
   let { table }: { table: Table } = $props();
@@ -106,7 +106,7 @@
     {#each v?.seats ?? [] as s, i (i)}
       <div class="seat" class:me={i === v?.my_seat} class:out={s.bet == null && !(betting && i === v?.my_seat)} style="--sag:{sag(i)}">
         <Hand
-          label={i === v?.my_seat ? "You" : shortHash(s.player)}
+          label={i === v?.my_seat ? "You" : party.nameOf(s.player)}
           cards={s.cards}
           small={(v?.seats.length ?? 0) > 2 && i !== v?.my_seat}
         />
@@ -174,7 +174,8 @@
       {:else}
         <span class="note">You sat this round out.</span>
       {/if}
-      <button class="play grow-0" type="button" onclick={() => table.nextRound()}>
+      <button class="ghost grow-0" type="button" onclick={() => table.leaveTable()}>Leave table</button>
+      <button class="play" type="button" onclick={() => table.nextRound()}>
         Next round
       </button>
     </div>

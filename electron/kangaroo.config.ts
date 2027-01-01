@@ -1,6 +1,6 @@
 /**
  * Kangaroo config for the desktop build. Copy this into a checkout of
- * `holochain/kangaroo-electron` (branch `main-0.6`) — see ./README.md.
+ * `holochain/kangaroo-electron` (branch `main-0.7`) — see ./README.md.
  */
 import { defineConfig } from "./src/main/defineConfig";
 
