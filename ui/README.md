@@ -1,6 +1,6 @@
 # Card tables UI
 
-Svelte 5 client for the `table` (Blackjack) and `coup` (Dragon Tiger, Baccarat, Andar Bahar, Roulette, Sic Bo, Three Card Poker) DNAs, built to `../holochain-ui-design-brief.md`.
+Svelte 5 client for the `table` (Blackjack) and `coup` (Dragon Tiger, Baccarat, Andar Bahar, Roulette, Sic Bo, Three Card Poker) and `holdem` (Texas Hold'em) DNAs, built to `../holochain-ui-design-brief.md`.
 
 ## Layout
 
@@ -42,8 +42,9 @@ binaries on PATH, which the `holochain/` nix shell provides.
 cd holochain && nix develop -c bash -c '
   RUSTFLAGS="--cfg getrandom_backend=\"custom\"" \
     cargo build --release --target wasm32-unknown-unknown -p table_integrity -p table \
-    -p coup_integrity -p coup &&
-  hc dna pack dnas/table/workdir && hc dna pack dnas/coup/workdir && hc app pack workdir --recursive'
+    -p coup_integrity -p coup -p holdem_integrity -p holdem &&
+  hc dna pack dnas/table/workdir && hc dna pack dnas/coup/workdir &&
+  hc dna pack dnas/holdem/workdir && hc app pack workdir --recursive'
 
 # terminal 1 — vite
 cd ui && npm install && npm run dev            # http://localhost:5188
@@ -55,14 +56,19 @@ cd ui && nix develop ../holochain -c npm run app
 Two Electron windows open, both in the lobby (`-n 3` for a second player). In one,
 **New table → Private game → Deal from this window** and pick how many players;
 in the others, **Join with a code**. Pick the game at the top of the dialog; a code
-starting with an extra `D`, `B`, `A`, `R`, `S` or `T` is for Dragon Tiger, Baccarat,
-Andar Bahar, Roulette, Sic Bo or Three Card Poker, so joining needs no choice. Or use the public lobby: **Run the house** in
-one (or append `?house`; it deals every game), **New table → Quick play** in the others.
+starting with an extra `D`, `B`, `A`, `R`, `S`, `T` or `H` is for Dragon Tiger, Baccarat,
+Andar Bahar, Roulette, Sic Bo, Three Card Poker or Texas Hold'em, so joining needs no choice. Or use the public lobby: **Run the house** in
+one (or append `?house`; it deals every game that has a dealer), **New table → Quick play** in the others.
 
 The table opens when it is full, or when the dealer presses Start; nobody can join
 after that. In Blackjack everyone plays their hand at the same time against one dealer hand. A
 player who is silent for a minute stands automatically. The dealer's window must
 stay open: a dealer that goes quiet pays every bet.
+
+Texas Hold'em has no dealer: **Private game → Open a table** seats you too, and
+**Quick play** finds other players rather than a house. Each window shuffles and
+decrypts for its player, so it must stay open during a hand. Going missing costs
+your bets and up to the size of the pot again; **Leave table** folds first.
 
 Windows are nudged by a signal when anything changes at their table, and poll on a
 1.5 s timer in case one is lost. If the dealer misses two checks in a row, about

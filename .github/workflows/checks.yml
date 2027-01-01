@@ -1,0 +1,78 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST: 1.94.0
+  CARGO_INCREMENTAL: 0
+  # Debug info would take more disk than the machine has.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  web:
+    name: Web apps
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run web:build
+      - run: npm test
+      - run: npm ci
+        working-directory: ui
+      - run: npm run check
+        working-directory: ui
+      - run: npm run build
+        working-directory: ui
+
+  rules:
+    name: Game rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: holochain
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+      - run: cargo test --locked -p blackjack-core -p coup-core -p holdem-core
+
+  holochain:
+    name: Holochain games
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: holochain
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            holochain/target
+          key: holochain-${{ env.RUST }}-${{ hashFiles('holochain/Cargo.lock') }}
+      - name: Install hc, which packs the DNAs
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/hc" https://github.com/holochain/holochain/releases/download/holochain-0.6.3/hc-x86_64-unknown-linux-gnu
+          echo "767afe87676e9caa069cc2366fbb5311f11f2ecc705f0977c2734e59fe9cf716  $RUNNER_TEMP/hc" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/hc"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: ./scripts/test.sh

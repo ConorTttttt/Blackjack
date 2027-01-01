@@ -2,7 +2,8 @@ import type { AppClient } from "@holochain/client";
 import type { GameId, TableSpec } from "./types";
 
 type Call = (fn_name: string, payload: unknown) => Promise<any>;
-export const GAMES: Record<GameId, { name: string; role: string; code: string }>;
+export const GAMES: Record<GameId, { name: string; role: string; code: string; peers?: boolean }>;
+export const HOUSE_GAMES: GameId[];
 export const CODE_LENGTH: number;
 export function gameOfCode(code: string): GameId | null;
 export function gameOfView(view: { game?: GameId }): GameId;
@@ -16,7 +17,17 @@ export function closeOldLobbies(client: AppClient): Promise<void>;
 export function leaveOldSeats(client: AppClient, keep?: string | null): Promise<void>;
 export function dealerOnline(client: AppClient, cell: string): Promise<boolean>;
 export function openLobby(client: AppClient, code: string | null, game?: GameId): Promise<string>;
-export function openTable(client: AppClient, spec: TableSpec): Promise<string>;
+export function openTable(client: AppClient, spec: TableSpec, lookedFor?: GameId): Promise<string>;
+export function takeTurns(call: Call, round: number, dealMeIn: boolean): Promise<boolean>;
+export function gatherPeers(o: {
+  call: Call;
+  me: string;
+  code?: string | null;
+  size?: number;
+  startNow?: () => boolean;
+  onWaiting?: (n: number) => void;
+  cancelled?: () => boolean;
+}): Promise<TableSpec | null>;
 export function currentRound(call: Call): Promise<number>;
 export function findTable(o: {
   call: Call;

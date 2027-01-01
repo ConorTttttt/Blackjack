@@ -1,4 +1,4 @@
-/* Wire types mirroring the `table` (Blackjack) and `coup` coordinator zomes. */
+/* Wire types mirroring the `table` (Blackjack), `coup` and `holdem` coordinator zomes. */
 
 /** The games that share the `coup` DNA. */
 export type CoupGameId =
@@ -8,7 +8,7 @@ export type CoupGameId =
   | "roulette"
   | "sic_bo"
   | "three_card_poker";
-export type GameId = "blackjack" | CoupGameId;
+export type GameId = "blackjack" | CoupGameId | "holdem";
 
 export type Card = { rank: number; suit: number };
 
@@ -162,16 +162,79 @@ export type CoupView = {
   can_claim: boolean;
 };
 
+// ---- Hold'em
+
+export type HoldemAction = "fold" | "check" | "call" | { raise_to: number };
+export type HoldemHand =
+  | "high_card"
+  | "pair"
+  | "two_pair"
+  | "trips"
+  | "straight"
+  | "flush"
+  | "full_house"
+  | "quads"
+  | "straight_flush";
+
+export type HoldemSeatView = {
+  player: Uint8Array;
+  /** chips not in the pot */
+  stack: number;
+  /** put in on this street, and over the whole hand */
+  bet: number;
+  paid: number;
+  /** dealt in, or asking to be */
+  in_hand: boolean;
+  folded: boolean;
+  cards: [Card, Card] | null;
+  hand: HoldemHand | null;
+  /** the hand is waiting for them */
+  owing: boolean;
+  quit: boolean;
+  delta: number | null;
+};
+
+export type HoldemView = {
+  game: "holdem";
+  phase: "waiting" | "shuffling" | "betting" | "dealing" | "showdown" | "settled";
+  /** opened the table, and starts each hand */
+  i_am_dealer: boolean;
+  my_seat: number | null;
+  seats: HoldemSeatView[];
+  button: number | null;
+  street: "preflop" | "flop" | "turn" | "river" | null;
+  board: Card[];
+  pot: number;
+  to_act: number | null;
+  /** what we may do, on our turn; `raise_to` is the least and the most */
+  options: { call: number; raise_to: [number, number] | null } | null;
+  /** when time runs out for whoever the hand waits for */
+  deadline: number | null;
+};
+
+export const HOLDEM_HAND_TEXT: Record<HoldemHand, string> = {
+  high_card: "High card",
+  pair: "Pair",
+  two_pair: "Two pair",
+  trips: "Three of a kind",
+  straight: "Straight",
+  flush: "Flush",
+  full_house: "Full house",
+  quads: "Four of a kind",
+  straight_flush: "Straight flush",
+};
+
 export type RoundSummary = {
   round: number;
-  bet: number | null;
-  outcome: Outcome | CoupOutcome | null;
+  /** what was staked, and how that came out; not for Hold'em, which has only `delta` */
+  bet?: number | null;
+  outcome?: Outcome | CoupOutcome | null;
   /** not for Blackjack */
   stakes?: Stake[];
   winner?: Side | null;
   delta: number | null;
   settled: boolean;
-  disputed: boolean;
+  disputed?: boolean;
   at: number; // ms since epoch
 };
 

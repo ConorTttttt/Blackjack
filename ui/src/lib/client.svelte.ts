@@ -23,6 +23,7 @@ import {
   currentRound,
   dealerOnline,
   findTable,
+  gatherPeers,
   gameOfCode,
   gameOfView,
   leaveOldSeats,
@@ -30,8 +31,18 @@ import {
   openLobby,
   owesSeed,
   openTable,
+  takeTurns,
 } from "./matchmaking.mjs";
-import type { ActKind, CoupView, GameId, History, RoundView, Stake } from "./types";
+import type {
+  ActKind,
+  CoupView,
+  GameId,
+  History,
+  HoldemAction,
+  HoldemView,
+  RoundView,
+  Stake,
+} from "./types";
 
 /**
  * Human-shareable game code: 12 chars (60 bits), no easily-confused glyphs,
@@ -74,13 +85,20 @@ export class Table {
   /** the clone we are seated at (`"table.N"`), or null while in the lobby */
   cell = $state<string | null>(null);
   /** set while waiting for a seat; `code` for a private game */
-  searching = $state<{ code: string | null } | null>(null);
+  searching = $state<{ code: string | null; hosting?: { size: number; waiting: number } } | null>(
+    null,
+  );
+  /** open the table we are gathering players for, full or not */
+  startNow = $state(false);
 
   round = $state(0);
   /** the round at a Blackjack table... */
   view = $state<RoundView | null>(null);
   /** ...or at one of the other games */
   coup = $state<CoupView | null>(null);
+  holdem = $state<HoldemView | null>(null);
+  /** Hold'em: do not ask for cards in the next hand */
+  sittingOut = $state(false);
   /** what is played where we sit, or was last looked for */
   game = $state<GameId>("blackjack");
   history = $state<History | null>(null);
@@ -99,6 +117,10 @@ export class Table {
   #misses = 0;
   /** the cell whose dealer we are waiting to hear from */
   #asking: string | null = null;
+  /** a Hold'em table is being tended; `again` if there may be more to do */
+  #tending: { again: boolean } | null = null;
+  /** the moment in the hand we last chose what to do at */
+  #decided: string | null = null;
 
   private constructor(client: AppClient) {
     this.client = client;
@@ -128,6 +150,8 @@ export class Table {
     if (seat) {
       try {
         await t.sitAt(seat);
+        // Whoever reloads the page may only be looking in.
+        t.sittingOut = true;
       } catch (e) {
         t.lastError = cleanErr(e);
       }
@@ -148,25 +172,40 @@ export class Table {
 
   // ---- finding a table ----------------------------------------------
 
-  /** Wait for a seat: at a friend's table given its `code`, else at any. */
-  async find(game: GameId, code: string | null = null) {
+  /**
+   * Wait for a seat: at a friend's table given its `code`, else at any. In a game
+   * without a dealer, `size` opens the table with that `code` ourselves.
+   */
+  async find(game: GameId, code: string | null = null, size?: number) {
     this.game = game;
     const search = ++this.#search;
     const cancelled = () => search !== this.#search;
-    this.searching = { code };
+    const hosting = size ? { size, waiting: 0 } : undefined;
+    this.searching = { code, hosting };
+    this.startNow = false;
     this.lastError = null;
     let lobby: string | null = null;
     try {
       lobby = await openLobby(this.client, code, game);
       const zome = caller(this.client, lobby);
-      const spec = await findTable({
-        call: (fn, payload) => withRetry(() => zome(fn, payload)),
+      const search = {
+        call: (fn: string, payload: unknown) => withRetry(() => zome(fn, payload)),
         me: this.myPubKeyB64,
         code,
-        game,
         cancelled,
-      });
-      if (spec && !cancelled()) await this.sitAt(await openTable(this.client, spec));
+      };
+      const gather = GAMES[game].peers && (hosting || !code);
+      const spec = await (gather
+        ? gatherPeers({
+            ...search,
+            size,
+            startNow: () => this.startNow,
+            onWaiting: (waiting) => {
+              if (this.searching?.hosting && !cancelled()) this.searching.hosting.waiting = waiting;
+            },
+          })
+        : findTable({ ...search, game }));
+      if (spec && !cancelled()) await this.sitAt(await openTable(this.client, spec, game));
     } finally {
       if (!cancelled()) this.searching = null;
       // Done with a private lobby, unless a newer search is in it.
@@ -189,6 +228,7 @@ export class Table {
     this.dealerAway = false;
     this.#misses = 0;
     this.round = round;
+    this.sittingOut = false;
     this.clearRound();
     this.history = null;
     this.setUrl("table", cell);
@@ -209,6 +249,7 @@ export class Table {
   private clearRound() {
     this.view = null;
     this.coup = null;
+    this.holdem = null;
     this.shown = false;
   }
 
@@ -291,6 +332,7 @@ export class Table {
       this.loading = false;
       return;
     }
+    if (this.game === "holdem") return this.tendHoldem();
     const { cell, round } = this;
     try {
       const view = await this.call<RoundView | CoupView>("get_round", round);
@@ -318,6 +360,48 @@ export class Table {
       this.lastError = cleanErr(e);
     } finally {
       this.loading = false;
+    }
+  }
+
+  /**
+   * At Hold'em every player's app has work to do, shuffling and decrypting, so
+   * looking at the table and doing that go together. One pass at a time.
+   */
+  private async tendHoldem() {
+    if (this.#tending) {
+      this.#tending.again = true;
+      return;
+    }
+    const tending = (this.#tending = { again: false });
+    const { cell, round } = this;
+    try {
+      const call = (fn: string, payload: unknown) => this.call<unknown>(fn, payload);
+      const before = this.holdem;
+      const did = await takeTurns(call, round, !this.sittingOut);
+      if (cell !== this.cell || round !== this.round) return;
+      // It has acted for us, so we may have gone: play no further hands.
+      if (did && before?.options && Date.now() >= (before.deadline ?? Infinity)) {
+        this.sittingOut = true;
+      }
+      // A hand cannot start until somebody has written down how the last one ended.
+      if (!did && round > 0 && this.holdem?.phase === "waiting") {
+        await call("advance", { round: round - 1, deal_me_in: false });
+      }
+      const view = await this.call<HoldemView>("get_round", round);
+      if (cell !== this.cell || round !== this.round) return;
+      // Read before our choice went through: do not ask again.
+      if (moment(round, view) === this.#decided) view.options = null;
+      this.holdem = view;
+      this.lastError = null;
+      if (view.phase === "settled" && !this.history?.rounds.some((r) => r.round === round)) {
+        void this.refreshHistory();
+      }
+    } catch (e) {
+      this.lastError = cleanErr(e);
+    } finally {
+      this.loading = false;
+      this.#tending = null;
+      if (tending.again) this.scheduleRefresh();
     }
   }
 
@@ -368,6 +452,21 @@ export class Table {
     await this.act("decide", { round: this.round, play });
   }
 
+  /** Hold'em: fold, check, call or raise. */
+  async bet(action: HoldemAction) {
+    const { round } = this;
+    if (this.holdem) {
+      this.#decided = moment(round, this.holdem);
+      this.holdem.options = null; // nothing more to press
+    }
+    try {
+      await this.act("act", { round, action });
+    } catch (e) {
+      this.#decided = null;
+      throw e;
+    }
+  }
+
   /** The dealer ran out of time: every bet on the table is paid. */
   async claimDefault() {
     await this.act("claim_default", this.round);
@@ -395,6 +494,9 @@ export class Table {
     void this.refreshHistory();
   }
 }
+
+/** Tells our turns at Hold'em apart: nobody gets two on a street with the same pot. */
+const moment = (round: number, v: HoldemView) => `${round} ${v.street} ${v.pot}`;
 
 /** Unwrap a Holochain `Guest("…")` error to its bare message (brief §4.6). */
 function cleanErr(e: unknown): string {

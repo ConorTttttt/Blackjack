@@ -1,0 +1,14 @@
+manifest_version: '0'
+name: holdem
+integrity:
+  network_seed: null
+  properties: null
+  zomes:
+    - name: holdem_integrity
+      path: ../../../target/wasm32-unknown-unknown/release/holdem_integrity.wasm
+coordinator:
+  zomes:
+    - name: holdem
+      path: ../../../target/wasm32-unknown-unknown/release/holdem.wasm
+      dependencies:
+        - name: holdem_integrity

@@ -1,0 +1,17 @@
+[package]
+name = "holdem_cheat"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Test-only coordinator that publishes entries the honest coordinator never would."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hdk = { workspace = true }
+holochain_serialized_bytes = { workspace = true }
+serde = { workspace = true }
+holdem-core = { workspace = true }
+holdem_integrity = { workspace = true }

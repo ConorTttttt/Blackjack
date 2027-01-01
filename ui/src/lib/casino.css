@@ -94,6 +94,10 @@
   --felt: #84451a;
   --felt-deep: #44200a;
 }
+[data-felt="holdem"] {
+  --felt: #3b4d57;
+  --felt-deep: #161f25;
+}
 [data-felt="three_card_poker"] {
   --felt: #3d4192;
   --felt-deep: #1b1d4c;

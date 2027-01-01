@@ -14,6 +14,8 @@ export const MAX_PLAYERS = 5;
  *
  * `code` is the letter that marks a private game's code, so that a friend needs
  * nothing else to join. Blackjack codes came first and have none.
+ *
+ * With `peers`, there is no dealer: whoever opens the table plays at it too.
  */
 export const GAMES = {
   blackjack: { name: "Blackjack", role: "table", code: "" },
@@ -23,8 +25,12 @@ export const GAMES = {
   roulette: { name: "Roulette", role: "coup", code: "R" },
   sic_bo: { name: "Sic Bo", role: "coup", code: "S" },
   three_card_poker: { name: "Three Card Poker", role: "coup", code: "T" },
+  holdem: { name: "Texas Hold'em", role: "holdem", code: "H", peers: true },
 };
 export const CODE_LENGTH = 12;
+
+/** The games a house can deal. */
+export const HOUSE_GAMES = Object.keys(GAMES).filter((g) => !GAMES[g].peers);
 
 /** The game a private code is for. */
 export const gameOfCode = (code) =>
@@ -36,6 +42,7 @@ const roles = [...new Set(Object.values(GAMES).map((g) => g.role))];
 
 /** The role a cell belongs to: clone ids are `role.N`. */
 const roleOf = (cell) => cell.split(".")[0];
+const isPeers = (role) => Object.values(GAMES).some((g) => g.role === role && g.peers);
 
 /** Which game a `get_round` view is of. */
 export const gameOfView = (view) => view.game ?? "blackjack";
@@ -54,9 +61,13 @@ const SEAT_WAIT_MS = 40_000;
 const IDLE_MS = 600_000;
 /** From a nudge to looking, so that a burst is one look and the data is here. */
 const NUDGE_MS = 150;
+/** For the last things we published to reach the others. */
+const LINGER_MS = 5_000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const id = (hash) => Array.from(hash).join(",");
+/** Hashes in an order everybody agrees on. */
+const encode = (hash) => Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
 const isOver = (view) => view.phase === "settled" || view.phase === "disputed";
 
 /** What this process remembers per client, see `inTurn`, `authorizeOnce`. */
@@ -171,6 +182,7 @@ export function owesSeed(view) {
  * has to wait for us, then close the cell when the round is over.
  */
 export async function leaveSeat(client, cell, round) {
+  if (isPeers(roleOf(cell))) return leavePeers(client, cell, round);
   const call = caller(client, cell);
   const giveUp = Date.now() + IDLE_MS; // a dealer that has gone may never finish
   while (Date.now() < giveUp) {
@@ -183,6 +195,45 @@ export async function leaveSeat(client, cell, round) {
     }
     await sleep(POLL_MS);
   }
+  await closeCell(client, cell);
+}
+
+/**
+ * Do whatever we owe a table without a dealer, and say whether that was
+ * anything. `dealMeIn` asks for cards if the round has not started.
+ */
+export async function takeTurns(call, round, dealMeIn) {
+  let did = false;
+  for (let i = 0; i < 20; i++) {
+    if (!(await call("advance", { round, deal_me_in: dealMeIn }))) break;
+    did = true;
+  }
+  return did;
+}
+
+/**
+ * Get up from a table without a dealer. Until our hand is over the others need
+ * us, and going quiet costs far more than folding, so fold as soon as we can.
+ */
+async function leavePeers(client, cell, round) {
+  const call = caller(client, cell);
+  const giveUp = Date.now() + IDLE_MS;
+  const startBy = Date.now() + SEAT_WAIT_MS;
+  while (Date.now() < giveUp) {
+    try {
+      await takeTurns(call, round, false);
+      const view = await call("get_round", round);
+      const mine = view.seats[view.my_seat];
+      if (isOver(view) || !mine?.in_hand) break;
+      // We asked for cards, but nobody has dealt them.
+      if (view.phase === "waiting" && Date.now() > startBy) break;
+      if (view.options) await call("act", { round, action: "fold" });
+    } catch {
+      /* not gossiped yet; look again */
+    }
+    await sleep(POLL_MS);
+  }
+  await sleep(LINGER_MS);
   await closeCell(client, cell);
 }
 
@@ -201,7 +252,8 @@ export async function leaveOldSeats(client, keep = null) {
     for (const c of await clonesNow(client, role)) {
       if (!c.enabled || c.clone_id === keep || !c.name?.startsWith("table:")) continue;
       const call = caller(client, c.clone_id);
-      if ((await call("get_round", 0)).i_am_dealer) continue; // for `runHouse` to deal with
+      const view = await call("get_round", 0);
+      if (view.i_am_dealer && !isPeers(role)) continue; // for `runHouse` to deal with
       await leaveSeat(client, c.clone_id, await currentRound(call));
     }
   }
@@ -225,11 +277,11 @@ export const openLobby = (client, code, game = "blackjack") => {
   return code ? openCell(client, role, `lobby:${code}`, { network_seed: code }) : role;
 };
 
-/** Sit down at an opened table. */
-export function openTable(client, spec) {
+/** Sit down at an opened table. Only `coup` tables say themselves what is played. */
+export function openTable(client, spec, lookedFor = "blackjack") {
   // Every clone must hash identically, so spell the fields out in a fixed order.
   const { game, dealer, players, move_timeout_secs } = spec.properties;
-  return openCell(client, GAMES[game ?? "blackjack"].role, `table:${spec.network_seed}`, {
+  return openCell(client, GAMES[game ?? lookedFor].role, `table:${spec.network_seed}`, {
     network_seed: spec.network_seed,
     properties: game
       ? { game, dealer, players, move_timeout_secs }
@@ -239,6 +291,7 @@ export function openTable(client, spec) {
 
 /** The first round at a table that has not finished. */
 export async function currentRound(call) {
+  if (GAMES[gameOfView(await call("get_round", 0))].peers) return call("current_round", null);
   let round = 0;
   while (isOver(await call("get_round", round))) round += 1;
   return round;
@@ -266,13 +319,84 @@ export async function findTable({ call, me, code = null, game = "blackjack", can
     } else {
       const offers = await call("open_offers", code ? PRIVATE_OFFER_SECS : PUBLIC_OFFER_SECS);
       const offer = offers.find(
-        (o) => gameOfView(o) === game && !o.mine && o.waiting < o.max_players && !tried.has(id(o.hash)),
+        (o) => (o.game ?? game) === game && !o.mine && o.waiting < o.max_players && !tried.has(id(o.hash)),
       );
       if (offer) {
         tried.add(id(offer.hash));
         await call("accept_offer", offer.hash);
         asked = offer.hash;
         askedAt = Date.now();
+      }
+    }
+    await sleep(POLL_MS);
+  }
+  return null;
+}
+
+/**
+ * For a game without a dealer: fill a table from the lobby and open it, or join
+ * somebody else's. With a `code`, the one with `size` (players in all) opens the
+ * table and the others use `findTable`. Without, everybody both offers a table
+ * and looks at the others' offers, and the one whose offer sorts first stays put.
+ * Resolves to the table's spec, or null if cancelled.
+ */
+export async function gatherPeers({
+  call,
+  me,
+  code = null,
+  size = MAX_PLAYERS + 1,
+  startNow = () => false,
+  onWaiting = () => {},
+  cancelled = () => false,
+}) {
+  const tried = new Set();
+  let asked = null;
+  let askedAt = 0;
+  let offer = null;
+  let postedAt = 0;
+  let firstAt = 0;
+  while (!cancelled()) {
+    if (asked) {
+      const spec = await call("table_for_offer", asked);
+      if (spec?.properties.players.includes(me)) return spec;
+      if (spec || Date.now() - askedAt > SEAT_WAIT_MS) asked = null;
+      else {
+        await sleep(POLL_MS);
+        continue;
+      }
+    }
+    const waiting = offer ? await call("players_waiting", offer) : 0;
+    onWaiting(waiting);
+    if (waiting === 0 && !code) {
+      const better = (await call("open_offers", PUBLIC_OFFER_SECS)).find(
+        (o) =>
+          !o.mine &&
+          o.waiting < o.max_players &&
+          !tried.has(id(o.hash)) &&
+          (!offer || encode(o.hash) < encode(offer)),
+      );
+      if (better) {
+        tried.add(id(better.hash));
+        await call("accept_offer", better.hash);
+        asked = better.hash;
+        askedAt = Date.now();
+        continue;
+      }
+    }
+    const stale = !code && Date.now() - postedAt > (PUBLIC_OFFER_SECS - 60) * 1000;
+    if (!offer || (stale && waiting === 0)) {
+      offer = await call("post_offer", {
+        max_players: size - 1,
+        move_timeout_secs: MOVE_TIMEOUT_SECS,
+      });
+      postedAt = Date.now();
+      firstAt = 0;
+    } else if (waiting > 0) {
+      firstAt ||= Date.now();
+      const full = waiting >= size - 1;
+      if (full || startNow() || (!code && Date.now() - firstAt > FILL_MS)) {
+        const spec = await call("open_table", offer);
+        if (spec) return spec;
       }
     }
     await sleep(POLL_MS);
