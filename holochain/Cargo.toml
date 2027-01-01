@@ -49,3 +49,29 @@ opt-level = 3
 
 [profile.release.package.curve25519-dalek]
 opt-level = 3
+
+# Every test conductor compiles the zomes. Built for size and with its internal checks,
+# the compiler takes longer than the 30 seconds Holochain allows a cell to start.
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.cranelift-entity]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.regalloc2]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.wasmer-compiler]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.wasmer-compiler-cranelift]
+opt-level = 3
+debug-assertions = false
