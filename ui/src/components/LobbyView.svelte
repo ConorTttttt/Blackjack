@@ -127,14 +127,14 @@
     <h1>Pick a table</h1>
     <div class="sub">
       {#if table.online}
-        Your own table, which nobody else can join once play starts. Or practise alone, against a
-        computer dealer.
+        Your own table, which nobody else can join once play starts. Or practise alone, against
+        the computer.
       {:else}
-        You are not connected to other players, so here you practise alone, against a computer dealer.
+        You are not connected to other players, so here you practise alone, against the computer.
       {/if}
     </div>
     <div class="tiles">
-      {#each tiles.filter((t) => table.online || !GAMES[t.game].peers) as t (t.game)}
+      {#each tiles as t (t.game)}
         {@const host = openBy(t.game)}
         <button class="tile" type="button" data-felt={t.game} onclick={() => choose(t.game)}>
           <span class="fan" aria-hidden="true">

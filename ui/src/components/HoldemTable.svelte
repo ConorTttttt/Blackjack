@@ -22,6 +22,8 @@
   let over = $derived(v?.phase === "settled");
   let myTurn = $derived(v?.options != null);
   let busted = $derived(me?.stack === 0 && !me.in_hand);
+  /** a practice table: the others are computer players */
+  let practising = $derived(table.practising);
   /** nobody left to play against */
   let won = $derived(over && v != null && v.seats.filter((s) => s.stack > 0).length === 1);
 
@@ -31,6 +33,9 @@
     return () => clearInterval(t);
   });
   let left = $derived(v?.deadline == null ? null : Math.max(0, Math.ceil((v.deadline - now) / 1000)));
+
+  /** No more hands here. Others may play on without me, but computer players do not. */
+  let ended = $derived(won || (practising && over && me?.stack === 0));
 
   // The next hand starts by itself, once this one has been looked at.
   const PAUSE_SECS = 8;
@@ -43,8 +48,13 @@
     overAt == null ? PAUSE_SECS : Math.max(0, PAUSE_SECS - Math.floor((now - overAt) / 1000)),
   );
   $effect(() => {
-    if (over && nextIn === 0 && !won) table.nextRound();
+    if (over && nextIn === 0 && !ended) table.nextRound();
   });
+
+  function newGame() {
+    const bots = (v?.seats.length ?? 2) - 1;
+    void table.practise("holdem", bots).catch((e) => (table.lastError = String(e?.message ?? e)));
+  }
 
   let busy = $state(false);
   async function act(action: HoldemAction) {
@@ -80,7 +90,7 @@
   );
 
   /** Without a name, the end of the key is enough to tell six players apart. */
-  const short = (s: HoldemSeatView) => party.nameOf(s.player, (key) => key.slice(-4));
+  const short = (s: HoldemSeatView) => s.name ?? party.nameOf(s.player, (key) => key.slice(-4));
   const nameOf = (i: number) => (i === v?.my_seat ? "You" : short(v!.seats[i]));
 
   let hint = $derived.by(() => {
@@ -199,7 +209,9 @@
 
   <FeltText
     title="TEXAS HOLD'EM"
-    rules="Blinds 5 and 10. Go missing in the middle of a hand and you lose your bets, plus up to the size of the pot again."
+    rules={practising
+      ? "Blinds 5 and 10. The others are computer players, who do not see your cards."
+      : "Blinds 5 and 10. Go missing in the middle of a hand and you lose your bets, plus up to the size of the pot again."}
   />
 </Felt>
 
@@ -220,7 +232,7 @@
         </button>
       {/if}
       <button class="ghost" type="button" disabled={busy} onclick={() => table.leaveTable()}>
-        Fold and leave
+        {practising ? "Leave table" : "Fold and leave"}
       </button>
       {#if left != null}
         <span class="note" class:hurry={left <= 10}>
@@ -249,12 +261,16 @@
       <p class="note grow">
         {#if won}
           {me?.stack ? "You have all the chips." : "The game is over."}
+        {:else if ended}
+          You are out of chips.
         {:else if over}
           Next hand in {nextIn}.
         {:else if busted}
           You are out of chips. You can watch, or leave.
         {:else if table.sittingOut && !me?.in_hand}
           You are sitting out.
+        {:else if me?.folded && practising}
+          You folded. {hint}…
         {:else if me?.folded}
           You folded. You can leave now without losing anything more.
         {:else}
@@ -262,7 +278,11 @@
           {#if left != null && v?.phase !== "betting"}({left}s left){/if}
         {/if}
       </p>
-      {#if !won && !busted && me}
+      {#if practising && ended}
+        <button class="play" type="button" onclick={newGame}>New game</button>
+      {:else if practising && over}
+        <button class="play" type="button" onclick={() => table.nextRound()}>Next hand</button>
+      {:else if !practising && !won && !busted && me}
         {#if table.sittingOut}
           <button class="play" type="button" onclick={() => ((table.sittingOut = false), table.scheduleRefresh())}>
             Deal me in
@@ -272,7 +292,7 @@
         {/if}
       {/if}
       <button type="button" onclick={() => table.leaveTable()}>
-        {me?.in_hand && !me.folded && dealt && !over ? "Fold and leave" : "Leave table"}
+        {!practising && me?.in_hand && !me.folded && dealt && !over ? "Fold and leave" : "Leave table"}
       </button>
     </div>
   {/if}

@@ -23,10 +23,9 @@
   let size = $state(2);
   // svelte-ignore state_referenced_locally — start from the last game played
   let game = $state<GameId>(table.game);
-  // svelte-ignore state_referenced_locally — the connection does not change while this is open
-  const games = (Object.entries(GAMES) as [GameId, (typeof GAMES)[GameId]][]).filter(
-    ([, g]) => table.online || !g.peers,
-  );
+  /** computer players to practise Hold'em with */
+  let bots = $state(3);
+  const games = Object.entries(GAMES) as [GameId, (typeof GAMES)[GameId]][];
 
   $effect(() => {
     el.showModal();
@@ -69,7 +68,7 @@
 
   function practise() {
     table.leaveTable();
-    void table.practise(game).catch((e) => (table.lastError = String(e?.message ?? e)));
+    void table.practise(game, bots).catch((e) => (table.lastError = String(e?.message ?? e)));
     el.close();
   }
 
@@ -89,7 +88,29 @@
 
 {#snippet practice()}
   {#if peers}
-    <p class="sub">{GAMES[game].name} has no practice table yet: it needs another player.</p>
+    <div class="card choice join">
+      <strong>Practice alone</strong>
+      <span class="sub">
+        Against computer players, who do not see your cards. Everybody starts with a fresh 1,000,
+        which stays out of your other games. How many?
+      </span>
+      <div class="row" role="group" aria-label="Computer players">
+        {#each Array.from({ length: MAX_PLAYERS }, (_, i) => i + 1) as n (n)}
+          <button
+            class="tiny"
+            class:primary={bots === n}
+            aria-pressed={bots === n}
+            type="button"
+            onclick={() => (bots = n)}
+          >
+            {n}
+          </button>
+        {/each}
+      </div>
+      <div class="row">
+        <button class="primary" type="button" onclick={practise}>Play the computer</button>
+      </div>
+    </div>
   {:else}
     <button class="card choice" type="button" onclick={practise}>
       <strong>Practice alone</strong>

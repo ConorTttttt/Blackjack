@@ -5547,6 +5547,7 @@ version = "0.1.0"
 dependencies = [
  "blackjack-core",
  "coup-core",
+ "holdem-core",
  "serde",
  "serde_json",
 ]

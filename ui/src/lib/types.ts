@@ -178,6 +178,8 @@ export type HoldemHand =
 
 export type HoldemSeatView = {
   player: Uint8Array;
+  /** only for a computer player, at a practice table */
+  name?: string | null;
   /** chips not in the pot */
   stack: number;
   /** put in on this street, and over the whole hand */

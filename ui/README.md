@@ -103,8 +103,9 @@ this:
 
 ## Practice alone
 
-Every game but Hold'em can be played alone against a computer dealer, also in a plain web page with
-no Holochain at all. `holochain/crates/practice` deals by the same rules as the zomes and answers
+Every game can be played alone against the computer, also in a plain web page with no Holochain at
+all. At Hold'em that is against one to five computer players, who each go by their own cards and
+what is on the table (`src/bot.rs`). `holochain/crates/practice` deals by the same rules as the zomes and answers
 the same calls. It runs in the page as `lib/practice.wasm`, which is checked in: run
 `holochain/scripts/build-practice.sh` after changing the rules. Nothing is kept: every practice
 table starts afresh.

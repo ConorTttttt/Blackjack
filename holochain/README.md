@@ -34,7 +34,7 @@ crates/blackjack-core/     pure rules + shoe Merkle commitment, ported from the
                            TypeScript `src/deck.ts` / `deck-commit.ts` / the
                            replay core of `game-state.ts`. Plain `cargo test`.
 crates/coup-core/          pure rules of the other games
-crates/practice/           a computer dealer for one player, which the UI runs in the page
+crates/practice/           a computer dealer, and Hold'em players, for one person: the UI runs it in the page
 crates/holdem-core/        Hold'em: the encrypted deck, betting and hand values
 dnas/coup/, dnas/holdem/   laid out like dnas/table
 dnas/table/

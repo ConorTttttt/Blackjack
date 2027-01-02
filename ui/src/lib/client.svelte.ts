@@ -269,13 +269,17 @@ export class Table {
     this.searching = null;
   }
 
-  /** Sit down at a table of our own, where the computer deals. */
-  async practise(game: GameId) {
+  /**
+   * Sit down at a table of our own, where the computer deals, or at Hold'em has `bots`
+   * players.
+   */
+  async practise(game: GameId, bots?: number) {
     this.cancelSearch();
     const me = this.myPubKeyB64 ? decodeHashFromBase64(this.myPubKeyB64) : new Uint8Array(39);
-    this.#practice = await openPractice(game, me);
+    this.#practice = await openPractice(game, me, bots);
     this.game = game;
     this.cell = PRACTICE;
+    this.sittingOut = false;
     this.dealerAway = false;
     this.round = 0;
     this.lastError = null;
@@ -316,6 +320,7 @@ export class Table {
     this.coup = null;
     this.holdem = null;
     this.shown = false;
+    this.#decided = null; // the next table may have a moment just like it
   }
 
   private setUrl(key: "table" | "join", value: string | null) {
@@ -477,6 +482,8 @@ export class Table {
       if (view.phase === "settled" && !this.history?.rounds.some((r) => r.round === round)) {
         void this.refreshHistory();
       }
+      // The computer players take their time, and nothing tells us when they are done.
+      if (this.practising && !view.options && view.phase !== "settled") this.scheduleRefresh();
     } catch (e) {
       this.lastError = cleanErr(e);
     } finally {

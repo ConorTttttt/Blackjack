@@ -1,7 +1,7 @@
 /*
- * A table for one: the computer deals, here in the page, by the same rules as the
- * zomes. It answers the calls that a table's zome does, so the rest of the app need
- * not know the difference. Source: `holochain/crates/practice`.
+ * A table for one: the computer deals, or plays at Hold'em, here in the page, by the
+ * same rules as the zomes. It answers the calls that a table's zome does, so the rest
+ * of the app need not know the difference. Source: `holochain/crates/practice`.
  */
 import type { GameId } from "./types";
 import wasmUrl from "./practice.wasm?url";
@@ -39,11 +39,17 @@ async function call(fn: string, payload: unknown): Promise<unknown> {
   return result.Ok;
 }
 
-/** Sit down at a fresh table. `me` is how the views name the player. */
-export async function openPractice(game: GameId, me: Uint8Array) {
-  await call("open", { game });
+/** What needs the time, and mostly something to shuffle or to take chances by. */
+const TIMED = new Set(["place_bet", "advance", "act"]);
+
+/**
+ * Sit down at a fresh table. `me` is how the views name the player, and `bots` how many
+ * computer players to have at Hold'em.
+ */
+export async function openPractice(game: GameId, me: Uint8Array, bots = 1) {
+  await call("open", { game, bots });
   return async (fn: string, payload: unknown): Promise<unknown> => {
-    if (fn === "place_bet") {
+    if (TIMED.has(fn)) {
       const seed = Array.from(crypto.getRandomValues(new Uint8Array(32)));
       return call(fn, { ...(payload as object), seed, at: Date.now() });
     }

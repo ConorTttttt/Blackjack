@@ -14,3 +14,4 @@ serde.workspace = true
 serde_json = "1"
 blackjack-core.workspace = true
 coup-core.workspace = true
+holdem-core.workspace = true
