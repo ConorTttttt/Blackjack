@@ -606,6 +606,8 @@ pub struct PlaceBetInput {
     pub stakes: Vec<Stake>,
 }
 
+const DISPUTED_TABLE: &str = "a round at this table is disputed: leave, and play at another";
+
 #[hdk_extern]
 pub fn place_bet(input: PlaceBetInput) -> ExternResult<ActionHash> {
     let PlaceBetInput { round, stakes } = input;
@@ -624,8 +626,14 @@ pub fn place_bet(input: PlaceBetInput) -> ExternResult<ActionHash> {
     {
         return Err(guest_err("you already bet on this round"));
     }
+    // Nobody can prove who broke a disputed round, so it cannot be settled. It
+    // can be the last one here: a dealer gets out of paying once, not every time.
+    let history = get_history(())?;
+    if history.rounds.iter().any(|r| r.disputed) {
+        return Err(guest_err(DISPUTED_TABLE));
+    }
     // Advisory only: nothing enforces a balance until there is a shared ledger.
-    let balance = get_history(())?.balance;
+    let balance = history.balance;
     let amount = needed(t.seats.game, &stakes);
     if amount > balance {
         return Err(guest_err(match amount - i64::from(total(&stakes)) {

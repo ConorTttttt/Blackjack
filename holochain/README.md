@@ -112,8 +112,15 @@ records they hold (`judge`), reject entries dated ahead of their own clock, and
 report a contradiction as **disputed**: nothing settles. A claim against the dealer
 that leaves something out, or cites something never published, is ignored. Only a
 seat's first links in a round count (32 for a player, 128 for the dealer), so
-flooding a round neither holds up the dealer nor stops anyone collecting. That leaves:
+flooding a round neither holds up the dealer nor stops anyone collecting.
 
+Nobody bets again at a table where a round they played was disputed. That leaves:
+
+- A modified dealer can get out of a losing round by leaving out a seed or decision
+  that arrived in time: the round is disputed and nobody is paid. It works once per
+  table. Paying the bets instead would let a player hold a seed back, produce it
+  afterwards and always win; two parties alone cannot prove which of them did it.
+  Closing that needs witnesses.
 - Holochain has no shared clock, so a cheat whose modified conductor backdates both
   an entry and its link can still turn a loss into a dispute, or make another seat
   look as if it never decided in time. Closing that needs witnesses. A bet is safe
