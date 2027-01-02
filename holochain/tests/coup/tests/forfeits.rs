@@ -113,6 +113,14 @@ async fn nobody_can_hide_a_seed_that_was_opened_in_time() {
     let v = t.view(2).await;
     assert_eq!(v.phase, "disputed");
     assert!(v.seats.iter().all(|s| s.delta.is_none()));
+
+    // It works once: nobody bets with that dealer here again.
+    let _: DealerStep = t.call(DEALER, "dealer_advance", ROUND + 1).await.unwrap();
+    t.sync().await;
+    for i in [1, 2] {
+        let again = PlaceBetInput { round: ROUND + 1, stakes: vec![on(Side::Player)] };
+        refused(t.call::<_, ActionHash>(i, "place_bet", again).await, "is disputed");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

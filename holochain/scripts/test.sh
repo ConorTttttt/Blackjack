@@ -20,7 +20,7 @@ cargo test -p blackjack-core -p coup-core -p holdem-core -p practice
 # each. Set JOBS=1 to run the groups one after another on a small machine.
 cargo test -p table_tests -p coup_tests -p holdem_tests --no-run
 logs="$(mktemp -d)"
-printf '%s\n' {table,coup}_tests\ {playing,cheating,forfeits} holdem_tests\ {playing,cheating,quitting} | xargs -P "${JOBS:-3}" -L1 sh -c \
+printf '%s\n' {table,coup}_tests\ {playing,cheating,forfeits,publishing} coup_tests\ poker holdem_tests\ {playing,cheating,quitting} | xargs -P "${JOBS:-3}" -L1 sh -c \
   'cargo test -p "$1" --test "$2" -- --test-threads=1 >"$0/$1-$2.log" 2>&1 || touch "$0/failed"' "$logs"
 cat "$logs"/*.log
 [ ! -e "$logs/failed" ]

@@ -166,7 +166,7 @@
       {#if v.phase === "disputed"}
         <p class="note grow">
           Your records contradict the dealer's: something done in time was left out.
-          Nothing has been settled.
+          Nothing has been settled, and this table is finished.
         </p>
       {:else if me?.outcome}
         <strong>{OUTCOME_TEXT[me.outcome]}</strong>
@@ -177,9 +177,9 @@
         <span class="note">You sat this round out.</span>
       {/if}
       <button class="ghost grow-0" type="button" onclick={() => table.leaveTable()}>Leave table</button>
-      <button class="play" type="button" onclick={() => table.nextRound()}>
-        Next round
-      </button>
+      {#if v.phase !== "disputed"}
+        <button class="play" type="button" onclick={() => table.nextRound()}>Next round</button>
+      {/if}
     </div>
   {:else if v?.can_claim}
     <div class="row wrap">
