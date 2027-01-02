@@ -110,8 +110,9 @@ lanes no choice touches another hand, so everybody also plays at once.
 `validate` sees only what an entry cites. Readers catch omissions against the
 records they hold (`judge`), reject entries dated ahead of their own clock, and
 report a contradiction as **disputed**: nothing settles. A claim against the dealer
-that leaves something out, or cites something never published, is ignored; so is
-one in a round that a player flooded with entries. That leaves:
+that leaves something out, or cites something never published, is ignored. Only a
+seat's first links in a round count (32 for a player, 128 for the dealer), so
+flooding a round neither holds up the dealer nor stops anyone collecting. That leaves:
 
 - Holochain has no shared clock, so a cheat whose modified conductor backdates both
   an entry and its link can still turn a loss into a dispute, or make another seat

@@ -94,14 +94,13 @@ const PUBLISH_SLACK_MICROS: i64 = 5_000_000;
 ///
 /// An author's links are dated in the order of their chain, so an entry linked
 /// late can neither pass for an earlier one nor claim to have been seen in time.
-struct Book {
-    records: Vec<Record>,
-    /// Every link's author and date, repeats included.
-    links: Vec<(AgentPubKey, Timestamp)>,
-}
+struct Book(Vec<Record>);
 
-/// More than an honest player ever publishes in a round, several times over.
-const MAX_LINKS: usize = 32;
+/// How many of its links in one round count, from the first: more than an honest
+/// seat ever publishes, so that burying a round in entries holds nobody up. The
+/// dealer also publishes every card.
+const MAX_PLAYER_LINKS: usize = 32;
+const MAX_DEALER_LINKS: usize = 128;
 
 struct Found<T> {
     hash: ActionHash,
@@ -111,13 +110,18 @@ struct Found<T> {
 }
 
 impl Book {
-    fn load(round: u32) -> ExternResult<Self> {
+    fn load(round: u32, dealer: &AgentPubKey) -> ExternResult<Self> {
         let mut links = get_links(
             LinkQuery::try_new(round_anchor(round)?, LinkTypes::RoundToEntry)?,
             GetStrategy::Network,
         )?;
         links.sort_by_key(|l| (l.timestamp, l.create_link_hash.clone()));
-        let dated = links.iter().map(|l| (l.author.clone(), l.timestamp)).collect();
+        let mut counts: HashMap<AgentPubKey, usize> = HashMap::new();
+        links.retain(|l| {
+            let count = counts.entry(l.author.clone()).or_default();
+            *count += 1;
+            *count <= if l.author == *dealer { MAX_DEALER_LINKS } else { MAX_PLAYER_LINKS }
+        });
         let mut seen = HashSet::new();
         links.retain(|l| seen.insert(l.target.clone()));
         let targets = links.iter().filter_map(|l| l.target.clone().into_action_hash());
@@ -159,29 +163,17 @@ impl Book {
             }
             stands
         });
-        Ok(Book {
-            records,
-            links: dated,
-        })
+        Ok(Book(records))
     }
 
     fn all<T: GameEntry>(&self) -> impl Iterator<Item = Found<T>> + '_ {
-        self.records.iter().filter_map(|r| {
+        self.0.iter().filter_map(|r| {
             Some(Found {
                 hash: r.action_address().clone(),
                 author: r.action().author().clone(),
                 at: r.action().timestamp(),
                 entry: app_entry::<T>(r)?,
             })
-        })
-    }
-
-    /// Had a player buried the round in entries by then? That can hold up an
-    /// honest dealer for longer than its time limit.
-    fn flooded(&self, players: &[AgentPubKey], by: Timestamp) -> bool {
-        players.iter().any(|p| {
-            let theirs = self.links.iter().filter(|(who, at)| who == p && *at <= by);
-            theirs.count() > MAX_LINKS
         })
     }
 
@@ -212,7 +204,7 @@ struct Table {
 impl Table {
     fn load(round: u32) -> ExternResult<Self> {
         let seats = table_seats()?;
-        let book = Book::load(round)?;
+        let book = Book::load(round, &seats.dealer)?;
         // `validate` lets only the dealer author these.
         let commit = book.first::<ShoeCommit>(|_| true);
         let open = commit
@@ -400,13 +392,6 @@ impl Table {
     /// Is a settlement built only from what was published to the table, with
     /// every decision the players had made?
     fn vouches_for(&self, s: &Found<Settlement>, v: &Verdict) -> bool {
-        // The dealer may still close a round in which nobody opened a seed.
-        if v.dealer_overdue.is_some()
-            && s.author != self.seats.dealer
-            && self.book.flooded(&self.seats.players, s.at)
-        {
-            return false;
-        }
         let Some(cited) = &s.entry.evidence else {
             let seeds: Vec<_> = self.book.all::<SeedReveal>().map(|r| r.hash).collect();
             return cites_only(&s.entry.reveals, &seeds);
@@ -810,8 +795,6 @@ pub fn player_move(input: PlayerMoveInput) -> ExternResult<ActionHash> {
     )
 }
 
-const FLOODED: &str = "a player flooded this round, so the dealer may take its time";
-
 /// The dealer has kept the table waiting too long: collect. Pays every live bet
 /// in the round, not just the caller's.
 #[hdk_extern]
@@ -825,12 +808,8 @@ pub fn claim_default(round: u32) -> ExternResult<ActionHash> {
         if t.seats.dealer == me()? {
             return Err(guest_err("the round is waiting on you"));
         }
-        let now = sys_time()?;
-        if now < due {
+        if sys_time()? < due {
             return Err(guest_err("the dealer still has time to act"));
-        }
-        if t.book.flooded(&t.seats.players, now) {
-            return Err(guest_err(FLOODED));
         }
     }
     publish(round, EntryTypes::Settlement(s))
@@ -1001,7 +980,6 @@ fn view(t: &Table, round: u32) -> ExternResult<RoundView> {
             if let Ok(verdict) = verdict(&t.settlement(round)?, &t.seats) {
                 v.dealer_deadline = verdict.dealer_overdue.map(|d| d.as_millis());
                 v.can_claim = !v.i_am_dealer
-                    && !t.book.flooded(&t.seats.players, now)
                     && verdict.dealer_overdue.map_or(true, |due| now >= due);
             }
         }

@@ -84,23 +84,55 @@ async fn a_player_cannot_claim_over_a_seed_they_held_back() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_player_who_floods_the_round_gains_nothing_by_it() {
-    let t = Table::seated(CHEAT_DNA, Game::Baccarat, 1, LIMIT).await;
-    t.bets_in(&[Side::Player]).await;
-    t.open_seed(1).await;
-    // Honest links first, then far more than anybody needs.
-    let bet = t.held().await.bets[0].clone();
-    for _ in 0..40 {
-        t.cheat(1, "raw_link", (ROUND, bet.clone())).await.unwrap();
+/// Bury the round in links to one's own bet: only its author may link it, so
+/// the other bets are refused.
+async fn flood(t: &Table, who: usize) {
+    let mut buried = 0;
+    for bet in t.held().await.bets {
+        for _ in 0..40 {
+            if t.cheat(who, "raw_link", (ROUND, bet.clone())).await.is_err() {
+                break;
+            }
+            buried += 1;
+        }
     }
+    assert_eq!(buried, 40);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn flooding_a_round_does_not_stop_the_others_collecting() {
+    let t = Table::seated(CHEAT_DNA, Game::Baccarat, 2, LIMIT).await;
+    t.bets_in(&[Side::Player, Side::Banker]).await;
+    t.open_seed(1).await;
+    t.open_seed(2).await;
+    // Player 2 is in league with a dealer who will not deal.
+    flood(&t, 2).await;
     wait_secs(LIMIT + 2).await;
     t.sync().await;
-    assert!(!t.view(1).await.can_claim);
-    let claim = t.call::<_, ActionHash>(1, "claim_default", ROUND).await;
-    refused(claim, "a player flooded this round");
+    assert!(t.view(1).await.can_claim);
+    let _: ActionHash = t.call(1, "claim_default", ROUND).await.unwrap();
+    t.sync().await;
+    for i in 0..3 {
+        let v = t.view(i).await;
+        assert_eq!((v.phase.as_str(), v.seats[0].delta), ("settled", Some(i64::from(BET))));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn entries_beyond_a_seats_share_do_not_count() {
+    let t = Table::seated(CHEAT_DNA, Game::Baccarat, 2, LIMIT).await;
+    t.bets_in(&[Side::Player, Side::Banker]).await;
+    t.open_seed(1).await;
+    flood(&t, 2).await;
+    // Too late: their share of the round is used up, so this seed is not seen.
+    t.open_seed(2).await;
+    assert_eq!(t.drive_dealer().await, DealerStep::WaitingOnPlayers);
+    assert_eq!(t.view(1).await.phase, "shuffling");
+    wait_secs(LIMIT + 6).await;
     t.drive_dealer().await;
-    assert_eq!(t.view(1).await.phase, "settled", "the dealer still finishes, however late");
+    let v = t.view(1).await;
+    assert_eq!((v.phase.as_str(), v.seats[1].delta), ("settled", Some(-i64::from(BET))));
+    assert!(v.coup.is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
